@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import math
+import os
+from datetime import datetime
+
+from kitchen import Box, Canvas, Module, SetupNeeded, fetch, register
+
+STOPS_URL = "https://data.cityofchicago.org/resource/8pix-ypme.json?$limit=1000"
+ARRIVALS_URL = "https://lapi.transitchicago.com/api/1.0/ttarrivals.aspx"
+LINES = {  # Train Tracker route code -> (badge, name, dataset column)
+    "Red": ("RED", "Red", "red"), "Blue": ("BLUE", "Blue", "blue"), "Brn": ("BRN", "Brown", "brn"),
+    "G": ("GRN", "Green", "g"), "Org": ("ORG", "Orange", "o"), "P": ("PRP", "Purple", "p"),
+    "Pink": ("PINK", "Pink", "pnk"), "Y": ("YEL", "Yellow", "y"),
+}
+
+
+def _miles(lat1, lon1, lat2, lon2) -> float:
+    r = 3958.8
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+@register("cta_trains")
+class CTATrains(Module):
+    """Live CTA 'L' arrivals for the stations near home; the device refreshes them every minute."""
+
+    ttl = 60
+    max_stale = 1800
+
+    class Options(Module.Options):
+        api_key: str = ""                      # CTA Train Tracker key (secret: CTA_TRAIN_KEY)
+        stations: list[str] = []               # map ids ("40380") or names; empty = nearest to home
+        nearest: int = 2                       # how many stations when picking automatically
+        walk_minutes: int | dict[str, int] = 0 # hide trains you can't make (per station name or id)
+        lines: list[str] = []                  # e.g. ["Brn", "Red"]; empty = all
+        title: str = "Trains"
+        poll_seconds: int = 60                 # device-side refresh
+
+    async def _stations(self, ctx) -> list[dict]:
+        rows = await fetch.get_json(ctx.http, STOPS_URL)
+        by_map: dict[str, dict] = {}
+        for r in rows:
+            m = by_map.setdefault(r["map_id"], {"map_id": r["map_id"], "name": r["station_name"],
+                                                "lat": float(r["location"]["latitude"]),
+                                                "lon": float(r["location"]["longitude"])})
+            m["desc"] = r["station_descriptive_name"]
+        loc = ctx.location
+        for m in by_map.values():
+            m["dist"] = _miles(loc.latitude, loc.longitude, m["lat"], m["lon"])
+        wanted = [s.strip() for s in self.options.stations if s.strip()]
+        if wanted:
+            out = []
+            for w in wanted:
+                if w in by_map:
+                    out.append(by_map[w])
+                    continue
+                cands = [m for m in by_map.values() if w.lower() in (m["name"].lower(), m["desc"].lower())]
+                if not cands:
+                    raise ValueError(f"no CTA station named {w!r}")
+                out.append(min(cands, key=lambda m: m["dist"]))
+            return out
+        return sorted(by_map.values(), key=lambda m: m["dist"])[: self.options.nearest]
+
+    def _walk(self, st: dict) -> int:
+        w = self.options.walk_minutes
+        if isinstance(w, int):
+            return w
+        return int(w.get(st["map_id"], w.get(st["name"], 0)))
+
+    async def fetch(self, ctx):
+        key = self.options.api_key.strip()
+        if not key:
+            if os.environ.get("KITCHEN_DEMO"):
+                return self.demo(ctx)
+            raise SetupNeeded("Add your CTA Train Tracker key as the CTA_TRAIN_KEY secret.")
+        stations = await self._stations(ctx)
+        rows: dict[tuple, dict] = {}
+        for st in stations:
+            data = await fetch.get_json(ctx.http, ARRIVALS_URL, params={
+                "key": key, "mapid": st["map_id"], "max": 40, "outputType": "JSON"})
+            tt = data.get("ctatt", {})
+            if tt.get("errCd") not in ("0", 0, None):
+                raise RuntimeError(f"CTA error {tt.get('errCd')}: {tt.get('errNm')}")
+            for e in tt.get("eta") or []:
+                if self.options.lines and e["rt"] not in self.options.lines:
+                    continue
+                t = datetime.fromisoformat(e["arrT"]).replace(tzinfo=ctx.tz)
+                r = rows.setdefault((st["map_id"], e["stpId"], e["rt"]), {
+                    "map": st["map_id"], "stp": e["stpId"], "rt": e["rt"], "station": st["name"],
+                    "dest": e["destNm"], "dist": st["dist"], "walk": self._walk(st), "times": [], "sched": []})
+                r["times"].append(int(t.timestamp()))
+                if e.get("isSch") == "1":
+                    r["sched"].append(int(t.timestamp()))
+        out = sorted(rows.values(), key=lambda r: (r["dist"], r["rt"], min(r["times"])))
+        return {"rows": out, "stations": [{"map": s["map_id"], "name": s["name"], "dist": s["dist"],
+                                            "walk": self._walk(s)} for s in stations]}
+
+    def demo(self, ctx):
+        t0 = int(ctx.now.timestamp())
+        mk = lambda rt, dest, mins, stp, station="Clark/Lake", m="40380": {
+            "map": m, "stp": stp, "rt": rt, "station": station, "dest": dest, "dist": 0.3, "walk": 0,
+            "times": [t0 + 60 * x + 20 for x in mins], "sched": []}
+        return {"rows": [mk("Brn", "Kimball", [3, 11, 19], "30074"), mk("Brn", "Loop", [6, 14, 22], "30075"),
+                         mk("Blue", "O'Hare", [2, 9, 17], "30375"), mk("Blue", "Forest Park", [5, 13], "30374")],
+                "stations": [{"map": "40380", "name": "Clark/Lake", "dist": 0.3, "walk": 0}]}
+
+    # ------------------------------------------------------------------ render
+    def render(self, c: Canvas, box: Box, data, ctx) -> None:
+        rows, stations = data["rows"], data["stations"]
+        single = len({r["station"] for r in rows}) <= 1
+        right = None
+        if stations and single:
+            s = stations[0]
+            right = s["name"] + (f"  ·  {s['walk']} min walk" if s.get("walk") else "")
+        inner = self.header(c, box, self.options.title, right)
+        if not rows:
+            c.text(inner.x, inner.y + 20, "No trains predicted right now.", "italic")
+            return
+        if self.options.api_key:
+            ctx.live.provider("cta", {"key": self.options.api_key, "mapids": sorted({r["map"] for r in rows}),
+                                      "poll": self.options.poll_seconds})
+        row_h = 27
+        n = max(1, min(len(rows), (inner.h + 6) // row_h))
+        badge_w = c.measure("BLUE", "badge") + 10
+        cd_w = 150
+        y = inner.y + 16
+        for r in rows[:n]:
+            badge, _, _ = LINES.get(r["rt"], (r["rt"][:4].upper(), r["rt"], ""))
+            bb = c.badge(inner.x, y, badge, "badge", pad_x=5)
+            # centre the badge text in a fixed-width slot so destinations line up
+            dx = inner.x + badge_w + 10
+            dest = r["dest"] if single else f"{r['dest']}"
+            w = c.text(dx, y, dest, "body_strong", max_width=inner.r - cd_w - dx - 4)
+            if not single:
+                c.text(dx + w + 8, y, r["station"], "small", max_width=max(0, inner.r - cd_w - dx - w - 12))
+            box_cd = Box(inner.r - cd_w, y - 20, cd_w, 26)
+            ctx.live.countdown(box_cd, y + 1, r["times"], style="num_lg", rest_style="num", unit_style="small",
+                               source={"p": "cta", "m": r["map"], "s": r["stp"], "r": r["rt"]},
+                               min=r.get("walk", 0))
+            y += row_h

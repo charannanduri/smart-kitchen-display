@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.cache/
+# Build output (published by CI, never committed)
+site/
+preview/
+# Secrets — never commit
+.env
+secrets/
+firmware/include/secrets.h
+# Device backups (large, personal)
+backup/
+# PlatformIO
+firmware/.pio/
+# macOS / exFAT noise
+.DS_Store
+._*

@@ -1,0 +1,91 @@
+# Renders the dashboard and publishes the encrypted frame to GitHub Pages.
+#
+# The display downloads https://<user>.github.io/<repo>/display.bin every few
+# minutes. Everything personal (location, calendar, API keys) comes from
+# repository secrets and is only ever published encrypted with DISPLAY_KEY.
+name: Render dashboard
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"    # GitHub runs this "about" every 5 min (often 10–15 at busy times)
+    - cron: "17 9 * * *"     # daily: also keeps the schedule from being auto-disabled
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["server/**", "plugins/**", "config.yaml", ".github/workflows/render.yml"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: render
+  cancel-in-progress: true
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: server/requirements.txt
+
+      - run: pip install -r server/requirements.txt
+
+      # Last-known-good data per module, so a flaky API shows recent data instead
+      # of a blank tile. Encrypted with DISPLAY_KEY (it can contain calendar entries).
+      - uses: actions/cache/restore@v4
+        with:
+          path: .cache
+          key: kitchen-state-${{ github.run_id }}
+          restore-keys: kitchen-state-
+
+      - name: Render
+        working-directory: server
+        env:
+          DISPLAY_KEY: ${{ secrets.DISPLAY_KEY }}
+          HOME_LAT: ${{ secrets.HOME_LAT }}
+          HOME_LON: ${{ secrets.HOME_LON }}
+          ICLOUD_CALENDAR_URL: ${{ secrets.ICLOUD_CALENDAR_URL }}
+          CTA_TRAIN_KEY: ${{ secrets.CTA_TRAIN_KEY }}
+          CTA_WALK_MINUTES: ${{ secrets.CTA_WALK_MINUTES }}
+        run: |
+          if [ -z "$DISPLAY_KEY" ]; then
+            echo "::error::Add the DISPLAY_KEY repository secret (see README)."; exit 1
+          fi
+          python -m kitchen build --out ../site
+          printf '<!doctype html><title>Kitchen Display</title><p>Nothing to see here.</p>\n' > ../site/index.html
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .cache
+          key: kitchen-state-${{ github.run_id }}
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  # Scheduled workflows in public repos stop after 60 days without commits.
+  # Re-enabling ourselves once a day prevents that without noisy keep-alive commits.
+  keepalive:
+    if: github.event.schedule == '17 9 * * *'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/render.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}

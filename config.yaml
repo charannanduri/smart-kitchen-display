@@ -1,0 +1,116 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  Kitchen Display — configuration
+#
+#  Values like ${NAME} come from environment variables: GitHub Actions secrets in
+#  CI, or a local .env file. Personal data (home location, calendar links, API
+#  keys) belongs there, never in this file — the repository is public.
+#
+#  Add a module:   define it under `modules:` then place it in a page layout.
+#  List modules:   python -m kitchen modules     (run inside server/)
+# ─────────────────────────────────────────────────────────────────────────────
+
+display:
+  timezone: America/Chicago
+  units: imperial          # imperial | metric
+  clock_24h: false
+
+location:
+  name: Home
+  latitude: ${HOME_LAT:-41.8857}
+  longitude: ${HOME_LON:--87.6309}
+
+device:
+  check_minutes: 5           # how often the display looks for a new build
+  full_refresh_minutes: 60   # full refresh (brief flash) to clear e-paper ghosting
+  quiet_hours: ["00:30", "05:30"]
+  page_timeout_minutes: 10   # after a button press, return to the first page
+  power: plugged             # plugged | battery (battery: deep sleep, no live clock)
+
+modules:
+  clock: {}
+
+  weather: {}
+
+  calendar:
+    urls: ${ICLOUD_CALENDAR_URL}     # one or more webcal:// links, comma separated
+    days: 7
+
+  trains:
+    type: cta_trains
+    api_key: ${CTA_TRAIN_KEY}
+    stations: []                     # empty = the stations nearest home; or ["Belmont", "40380"]
+    nearest: 2
+    walk_minutes: ${CTA_WALK_MINUTES:-0}
+
+  sports:
+    teams:
+      - nfl:CHI       # Bears
+      - nfl:CLE       # Browns
+      - nba:CHI       # Bulls
+      - nba:CLE       # Cavaliers
+      - nhl:CHI       # Blackhawks
+      - mlb:CHC       # Cubs
+      - mlb:CHW       # White Sox
+      - mlb:CLE       # Guardians
+      - wnba:CHI      # Sky
+      - mls:CHI       # Fire
+      - ncaaf:194     # Ohio State football
+      - ncaam:194     # Ohio State men's basketball
+    leagues: [nfl, nba]
+
+  headlines:
+    type: news
+    title: Headlines
+    feeds:
+      - {name: NYT, url: "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml"}
+      - {name: NPR, url: "https://feeds.npr.org/1001/rss.xml"}
+      - {name: BBC, url: "https://feeds.bbci.co.uk/news/world/rss.xml"}
+      - {name: Google News, url: "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en"}
+
+  chicago:
+    type: news
+    title: Chicago
+    feeds:
+      - {name: Sun-Times, url: "https://chicago.suntimes.com/rss/index.xml"}
+      - {name: Block Club, url: "https://blockclubchicago.org/feed/"}
+      - {name: WBEZ, url: "https://www.wbez.org/rss/index.xml"}
+
+  almanac:
+    countdowns: []                   # e.g. [{name: "Mom's birthday", date: "03-14"}]
+
+pages:
+  # Page 1 — the everyday glance. The device returns here after a button press.
+  - id: home
+    layout:
+      rows:
+        - columns:
+            - width: 300
+              rows:
+                - {module: clock, height: 142}
+                - {module: weather, height: 104}
+                - {module: weather, variant: week}
+            - rows:
+                - {module: calendar, height: 148}
+                - {module: trains, height: 124}
+                - {module: sports}
+        - {module: headlines, variant: ticker, height: 30, rule: heavy}
+
+  # Page 2 — the morning paper (right button).
+  - id: briefing
+    layout:
+      columns:
+        - {module: headlines, variant: briefing}
+        - width: 290
+          rows:
+            - {module: chicago, variant: list, height: 236}
+            - {module: sports, variant: headlines}
+
+  # Page 3 — the week ahead (right button again).
+  - id: week
+    layout:
+      rows:
+        - {module: weather, variant: hourly, height: 168}
+        - columns:
+            - {module: calendar}
+            - {module: sports, variant: scores, width: 250}
+            - {module: almanac, width: 210}

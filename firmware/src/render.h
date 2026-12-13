@@ -1,0 +1,40 @@
+// Framebuffer compositing and live widgets. Mirrors server/kitchen/live.py and
+// server/kitchen/render/atlas.py so device output matches the server preview.
+#pragma once
+#include <Arduino.h>
+#include <functional>
+#include <time.h>
+
+#include "config.h"
+#include "payload.h"
+
+struct LiveContext {
+  time_t now = 0;
+  bool fahrenheit = true;
+  bool haveClimate = false;
+  float tempC = 0, rh = 0;
+  int batteryPct = -1;
+  uint32_t generated = 0;
+  // returns fresh live times for a widget source, or nullptr to use the payload's own
+  std::function<const std::vector<uint32_t>*(const String& provider, const String& key)> lookup;
+};
+
+class Framebuffer {
+ public:
+  bool begin();
+  uint8_t* data() { return buf_; }
+  void loadPage(const uint8_t* img, size_t len);
+  void fill(int x, int y, int w, int h, bool black);
+  void blit(int x, int y, const uint8_t* bits, int w, int h, bool black);  // set bits only
+  void copy(int x, int y, const uint8_t* bits, int w, int h);              // opaque
+  int drawText(const Font& f, const uint8_t* blob, int x, int baseline, const char* utf8, bool black);
+  static int measure(const Font& f, const char* utf8);
+
+ private:
+  uint8_t* buf_ = nullptr;  // 1 = black, MSB first, 100 bytes per row
+};
+
+String expandTemplate(const char* tpl, const LiveContext& ctx);
+
+// Draws the widget if its content changed (or `force`). Returns true if pixels changed.
+bool renderWidget(Framebuffer& fb, const Payload& p, Widget& w, const LiveContext& ctx, bool force);
