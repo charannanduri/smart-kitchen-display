@@ -372,7 +372,7 @@ void setup() {
   }
 
   bool online = net::connect(20000);
-  if (!online && strlen(WIFI_SSID) == 0 && WiFi.SSID().length() == 0) {
+  if (!online && !net::hasSavedCredentials()) {  // first boot: no Wi-Fi configured yet
     enterSetupPortal();
     online = net::connected();
   }

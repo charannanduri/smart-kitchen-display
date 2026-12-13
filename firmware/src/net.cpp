@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <WiFiManager.h>
+#include <esp_wifi.h>
 #include <esp_heap_caps.h>
 #include <time.h>
 
@@ -85,6 +86,13 @@ bool runSetupPortal(uint32_t timeoutSeconds) {
 }
 
 bool connected() { return WiFi.status() == WL_CONNECTED; }
+
+bool hasSavedCredentials() {
+  if (strlen(WIFI_SSID) > 0) return true;
+  wifi_config_t conf;
+  if (esp_wifi_get_config(WIFI_IF_STA, &conf) != ESP_OK) return false;
+  return conf.sta.ssid[0] != 0;
+}
 
 void keepAlive() {
   if (connected() || millis() - lastReconnect < 30000) return;

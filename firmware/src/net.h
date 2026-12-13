@@ -17,6 +17,7 @@ namespace net {
 bool connect(uint32_t timeoutMs);             // stored or compiled-in credentials
 bool runSetupPortal(uint32_t timeoutSeconds);  // blocking captive portal
 bool connected();
+bool hasSavedCredentials();                    // from the setup portal (or compiled in)
 void keepAlive();                              // reconnect if dropped
 void syncTime(const char* posixTz);
 bool timeValid();
