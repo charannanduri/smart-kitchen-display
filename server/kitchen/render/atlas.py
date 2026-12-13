@@ -44,10 +44,11 @@ class Atlas:
         chars = set(self.charset) | {" ", "?"}
         if self.style.upper:
             chars = {ch.upper() for ch in chars}
+        feats = self.style.features
         for ch in sorted(chars):
-            x0, y0, x1, y1 = f.getbbox(ch, anchor="ls")
+            x0, y0, x1, y1 = f.getbbox(ch, anchor="ls", features=feats)
             w, h = max(0, x1 - x0), max(0, y1 - y0)
-            adv = round(f.getlength(ch) + self.style.tracking)
+            adv = round(f.getlength(ch, features=feats) + self.style.tracking)
             bits = b""
             if w and h:
                 # Draw ink as 1-bits on a 0 background: tobytes() then packs
@@ -55,7 +56,7 @@ class Atlas:
                 img = Image.new("1", (w, h), 0)
                 d = ImageDraw.Draw(img)
                 d.fontmode = "1"
-                d.text((-x0, -y0), ch, font=f, fill=1, anchor="ls")
+                d.text((-x0, -y0), ch, font=f, fill=1, anchor="ls", features=feats)
                 bits = img.tobytes()
             self.glyphs[ch] = Glyph(adv, x0, y0, w, h, 0, bits)
 

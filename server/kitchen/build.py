@@ -19,7 +19,8 @@ from .live import LiveLayer
 from .module import FetchContext, Module, RenderContext, SetupNeeded
 from .registry import REGISTRY
 from .render.canvas import Box, Canvas
-from .render.layout import draw_dividers, solve
+from .render.layout import Solver, used_modules
+from .render.theme import CARD_PAD_X, CARD_PAD_Y
 
 log = logging.getLogger("kitchen")
 
@@ -67,16 +68,58 @@ def instantiate(app: AppConfig) -> dict[str, Module]:
 
 def _used_modules(app: AppConfig) -> set[str]:
     used: set[str] = set()
-
-    def walk(n: dict):
-        if "module" in n:
-            used.add(n["module"])
-        for k in ("rows", "columns"):
-            for kid in n.get(k, []):
-                walk(kid)
     for p in app.pages:
-        walk(p.layout)
+        used_modules(p.layout, used)
     return used
+
+
+class _Slots:
+    """Answers the layout solver's questions about module slots on one page."""
+
+    def __init__(self, modules: dict[str, Module], results: dict[str, "FetchResult"], app: AppConfig,
+                 now: datetime, page: str):
+        self.modules, self.results, self.app, self.now, self.page = modules, results, app, now, page
+        self.scratch = Canvas(app.display.width, app.display.height)
+
+    def ctx(self, node: dict, live: LiveLayer | None = None) -> RenderContext:
+        res = self.results[node["module"]]
+        opts = {k: v for k, v in node.items() if k != "module"}
+        return RenderContext(now=self.now, tz=self.app.tz, app=self.app, live=live or LiveLayer(), page=self.page,
+                             slot=opts, stale=res.stale, fetched_at=res.at)
+
+    def card(self, node: dict) -> bool:
+        m = self.modules[node["module"]]
+        return bool(node.get("card", m.has_card(node)))
+
+    def visible(self, node: dict) -> bool:
+        m, res = self.modules[node["module"]], self.results[node["module"]]
+        if res.setup:
+            return True               # setup hints stay until configured
+        if res.data is None and res.error:
+            return False              # failed with nothing cached: hide rather than show an error
+        try:
+            return bool(m.visible(res.data, self.ctx(node)))
+        except Exception:  # noqa: BLE001
+            log.error("visible() of %s failed\n%s", node["module"], traceback.format_exc())
+            return True
+
+    def measure(self, node: dict, width: int) -> tuple[int, int] | None:
+        m, res = self.modules[node["module"]], self.results[node["module"]]
+        card = self.card(node)
+        inner_w = width - 2 * CARD_PAD_X if card else width
+        if res.setup:
+            r: Any = m.message_height(self.scratch, inner_w, res.setup)
+        else:
+            try:
+                r = m.measure(self.scratch, inner_w, res.data, self.ctx(node))
+            except Exception:  # noqa: BLE001
+                log.error("measure() of %s failed\n%s", node["module"], traceback.format_exc())
+                r = None
+        if r is None:
+            return None
+        lo, hi = (r, r) if isinstance(r, (int, float)) else r
+        pad = 2 * CARD_PAD_Y if card else 0
+        return int(lo) + pad, int(hi) + pad
 
 
 async def fetch_all(app: AppConfig, modules: dict[str, Module], store: fetchlib.StateStore,
@@ -117,41 +160,41 @@ async def fetch_all(app: AppConfig, modules: dict[str, Module], store: fetchlib.
 def render_pages(app: AppConfig, modules: dict[str, Module], results: dict[str, FetchResult],
                  now: datetime, sensors: dict[str, str] | None = None) -> BuildResult:
     live = LiveLayer()
-    errors: dict[str, str] = {}
+    errors: dict[str, str] = {mid: r.error for mid, r in results.items() if r.error}
     pages: list[tuple[str, Canvas, list]] = []
     W, H, M = app.display.width, app.display.height, app.display.margin
     for page in app.pages:
         c = Canvas(W, H)
         start = len(live.widgets)
-        slots, dividers = solve(page.layout, Box(M, M, W - 2 * M, H - 2 * M))
+        info = _Slots(modules, results, app, now, page.id)
+        slots = Solver(info, now).solve(page.layout, Box(M, M, W - 2 * M, H - 2 * M))
         for slot in slots:
             m, res = modules[slot.module], results[slot.module]
-            ctx = RenderContext(now=now, tz=app.tz, app=app, live=live, page=page.id, slot=slot.options,
-                                stale=res.stale, fetched_at=res.at)
+            ctx = info.ctx(slot.node, live)
+            box = slot.box
+            if info.card(slot.node):
+                c.card(box)
+                box = box.inset(CARD_PAD_X, CARD_PAD_Y)
+            title = getattr(m.options, "title", None) or m.type_name.replace("_", " ").capitalize()
             try:
                 if res.setup:
-                    m.render_message(c, slot.box, m.type_name.replace("_", " "), res.setup)
-                elif res.data is None and res.error:
-                    errors[slot.module] = res.error
-                    m.render_message(c, slot.box, m.type_name.replace("_", " "), "Temporarily unavailable.")
+                    m.render_message(c, box, title, res.setup)
                 else:
-                    m.render(c, slot.box, res.data, ctx)
+                    m.render(c, box, res.data, ctx)
             except Exception as e:  # noqa: BLE001
                 errors[slot.module] = f"render: {type(e).__name__}: {e}"
                 log.error("render %s failed\n%s", slot.module, traceback.format_exc())
-                c.clear(slot.box)
-                m.render_message(c, slot.box, m.type_name.replace("_", " "), "Couldn't draw this tile.")
-        draw_dividers(c, dividers)
-        # Device-side "Offline · as of 3:12p" note, tucked into the bottom margin; blank when fresh.
-        live.text(Box(W // 2, H - M + 2, W // 2 - M, M - 3), H - 5, "label", "{stale}", font="stale",
+                c.clear(box)
+                m.render_message(c, box, title, "Couldn't draw this tile.")
+        # Device-side "Last update 3:12 PM" note in the bottom margin; blank while builds arrive.
+        live.text(Box(W // 2, H - M + 1, W // 2 - M, M - 2), H - 4, "footnote", "{stale}", font="stale",
                   align="right")
         pages.append((page.id, c, live.widgets[start:]))
 
     live.fonts.build()
     out: list[PageResult] = []
     for pid, c, widgets in pages:
-        # Live boxes stay blank in the device image; dividers must not cross them.
-        for w in widgets:
+        for w in widgets:   # live boxes stay blank in the image the device receives
             c.clear(w.box)
         base = c.to_1bit()
         pv = Canvas(W, H)

@@ -27,7 +27,8 @@ device:
   power: plugged             # plugged | battery (battery: deep sleep, no live clock)
 
 modules:
-  clock: {}
+  clock:
+    max_size: 172                    # px; the time grows to fill its space up to this
 
   weather: {}
 
@@ -60,7 +61,7 @@ modules:
 
   headlines:
     type: news
-    title: Headlines
+    title: Top Stories
     feeds:
       - {name: NYT, url: "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml"}
       - {name: NPR, url: "https://feeds.npr.org/1001/rss.xml"}
@@ -79,38 +80,45 @@ modules:
     countdowns: []                   # e.g. [{name: "Mom's birthday", date: "03-14"}]
 
 pages:
-  # Page 1 — the everyday glance. The device returns here after a button press.
+  # Tiles appear only when they have something to show (no events, no games,
+  # no trains: no tile), and the rest of the page grows into the space.
+  # Layout reference: server/kitchen/render/layout.py
+
+  # Page 1: the everyday glance. The device returns here after a button press.
   - id: home
     layout:
       rows:
         - columns:
-            - width: 300
-              rows:
-                - {module: clock, height: 142}
-                - {module: weather, height: 104}
-                - {module: weather, variant: week}
             - rows:
-                - {module: calendar, height: 148}
-                - {module: trains, height: 124}
-                - {module: sports}
-        - {module: headlines, variant: ticker, height: 30, rule: heavy}
+                - columns:                     # date, time and current weather
+                    - {module: clock, width: 1.5fr}
+                    - {module: weather, variant: now}
+                  wrap_below: 560              # side by side once the right column is gone
+                  height: auto
+                - {module: weather, variant: week}
+            - width: 372
+              rows:
+                - {module: calendar, days: 2, height: auto, grow: 1, priority: -1}
+                - {module: trains, height: auto, priority: 1}
+                - {module: sports, variant: teams, height: auto}
+        - {module: headlines, variant: ticker, height: 36}
 
-  # Page 2 — the morning paper (right button).
+  # Page 2: the morning paper (right button).
   - id: briefing
     layout:
       columns:
         - {module: headlines, variant: briefing}
-        - width: 290
+        - width: 300
           rows:
-            - {module: chicago, variant: list, height: 236}
+            - {module: chicago, variant: list}
             - {module: sports, variant: headlines}
 
-  # Page 3 — the week ahead (right button again).
+  # Page 3: the days ahead (right button again).
   - id: week
     layout:
       rows:
-        - {module: weather, variant: hourly, height: 168}
+        - {module: weather, variant: hourly, height: auto}
         - columns:
-            - {module: calendar}
-            - {module: sports, variant: scores, width: 250}
-            - {module: almanac, width: 210}
+            - {module: calendar, title: This Week, width: 1.4fr}
+            - {module: sports, variant: scores}
+            - {module: almanac}

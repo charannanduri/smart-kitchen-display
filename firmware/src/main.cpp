@@ -174,13 +174,26 @@ static void readSensors(bool force) {
 }
 
 // Draw the current page with every live widget, then refresh the panel.
-static void showPage(bool full) {
+// Share of the screen that differs from what the panel shows (0..1).
+static float changedFraction() {
+  if (!shown) return 1.0f;
+  const uint8_t* a = shown;
+  const uint8_t* b = fb.data();
+  size_t diff = 0;
+  for (size_t i = 0; i < FB_SIZE; i++) diff += a[i] != b[i];
+  return (float)diff / FB_SIZE;
+}
+
+// autoFull: use a full refresh anyway if much of the screen changed (e.g. a new
+// layout arrived), so the old picture doesn't linger as ghosting.
+static void showPage(bool full, bool autoFull = false) {
   if (!payload) return;
   page = constrain(page, 0, (int)payload->pages.size() - 1);
   Page& p = payload->pages[page];
   updateContext();
   fb.loadPage(payload->blob + p.imgOff, p.imgLen);
   for (auto& w : p.widgets) renderWidget(fb, *payload, w, ctx, true);
+  if (!full && autoFull && changedFraction() > 0.25f) full = true;
   Serial.printf("[draw] page %d (%s) %s refresh\n", page, p.id, full ? "full" : "partial");
   if (full) panelFull();
   else panelPartial();
@@ -269,7 +282,7 @@ static bool checkForUpdate(bool force) {
   Serial.printf("[update] new build %lu (%u bytes, %u pages)\n", (unsigned long)payload->settings.generated,
                 (unsigned)d.len, (unsigned)payload->pages.size());
   applySettings();
-  showPage(first || lastFullRefresh == 0);  // new builds update in place; hourly full refresh cleans up
+  showPage(first || lastFullRefresh == 0, true);  // small changes update in place, big ones refresh fully
   return true;
 }
 

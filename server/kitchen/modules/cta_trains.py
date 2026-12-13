@@ -5,6 +5,7 @@ import os
 from datetime import datetime
 
 from kitchen import Box, Canvas, Module, SetupNeeded, fetch, register
+from kitchen.render.theme import HEADER_H
 
 STOPS_URL = "https://data.cityofchicago.org/resource/8pix-ypme.json?$limit=1000"
 ARRIVALS_URL = "https://lapi.transitchicago.com/api/1.0/ttarrivals.aspx"
@@ -25,9 +26,13 @@ def _miles(lat1, lon1, lat2, lon2) -> float:
 
 @register("cta_trains")
 class CTATrains(Module):
-    """Live CTA 'L' arrivals for the stations near home; the device refreshes them every minute."""
+    """Live CTA 'L' arrivals for the stations near home; the device refreshes them every minute.
+
+    Hidden when no trains are predicted (e.g. overnight).
+    """
 
     ttl = 60
+    icon = "tram"
     max_stale = 1800
 
     class Options(Module.Options):
@@ -37,6 +42,7 @@ class CTATrains(Module):
         walk_minutes: int | dict[str, int] = 0 # hide trains you can't make (per station name or id)
         lines: list[str] = []                  # e.g. ["Brn", "Red"]; empty = all
         title: str = "Trains"
+        max_rows: int = 3
         poll_seconds: int = 60                 # device-side refresh
 
     async def _stations(self, ctx) -> list[dict]:
@@ -108,36 +114,40 @@ class CTATrains(Module):
                 "stations": [{"map": "40380", "name": "Clark/Lake", "dist": 0.3, "walk": 0}]}
 
     # ------------------------------------------------------------------ render
+    ROW_H = 31
+
+    def visible(self, data, ctx) -> bool:
+        return bool(data["rows"])
+
+    def measure(self, c: Canvas, width: int, data, ctx):
+        n = min(len(data["rows"]), self.options.max_rows)
+        return (HEADER_H + self.ROW_H * min(n, 2) - 6, HEADER_H + self.ROW_H * n - 6)
+
     def render(self, c: Canvas, box: Box, data, ctx) -> None:
         rows, stations = data["rows"], data["stations"]
         single = len({r["station"] for r in rows}) <= 1
         right = None
         if stations and single:
             s = stations[0]
-            right = s["name"] + (f"  ·  {s['walk']} min walk" if s.get("walk") else "")
+            right = s["name"] + (f" · {s['walk']} min walk" if s.get("walk") else "")
         inner = self.header(c, box, self.options.title, right)
-        if not rows:
-            c.text(inner.x, inner.y + 20, "No trains predicted right now.", "italic")
-            return
         if self.options.api_key:
             ctx.live.provider("cta", {"key": self.options.api_key, "mapids": sorted({r["map"] for r in rows}),
                                       "poll": self.options.poll_seconds})
-        row_h = 27
-        n = max(1, min(len(rows), (inner.h + 6) // row_h))
-        badge_w = c.measure("BLUE", "badge") + 10
-        cd_w = 150
-        y = inner.y + 16
+        n = max(1, min(len(rows), self.options.max_rows, (inner.h + 8) // self.ROW_H))
+        badge_w = c.measure("Purple", "caption") + 18
+        cd_w = 132
+        y = inner.y - 6
         for r in rows[:n]:
-            badge, _, _ = LINES.get(r["rt"], (r["rt"][:4].upper(), r["rt"], ""))
-            bb = c.badge(inner.x, y, badge, "badge", pad_x=5)
-            # centre the badge text in a fixed-width slot so destinations line up
+            bl = y + 21
+            _, name, _ = LINES.get(r["rt"], (r["rt"], r["rt"], ""))
+            c.badge(inner.x, bl - 1, name, "caption", min_w=badge_w)
             dx = inner.x + badge_w + 10
-            dest = r["dest"] if single else f"{r['dest']}"
-            w = c.text(dx, y, dest, "body_strong", max_width=inner.r - cd_w - dx - 4)
+            w = c.text(dx, bl, r["dest"], "callout_strong", max_width=inner.r - cd_w - dx - 4)
             if not single:
-                c.text(dx + w + 8, y, r["station"], "small", max_width=max(0, inner.r - cd_w - dx - w - 12))
-            box_cd = Box(inner.r - cd_w, y - 20, cd_w, 26)
-            ctx.live.countdown(box_cd, y + 1, r["times"], style="num_lg", rest_style="num", unit_style="small",
+                c.text(dx + w + 7, bl, r["station"], "footnote", max_width=max(0, inner.r - cd_w - dx - w - 11))
+            ctx.live.countdown(Box(inner.r - cd_w, y + 2, cd_w, self.ROW_H - 4), bl + 1, r["times"],
+                               style="value", rest_style="subhead_strong", unit_style="footnote",
                                source={"p": "cta", "m": r["map"], "s": r["stp"], "r": r["rt"]},
-                               min=r.get("walk", 0))
-            y += row_h
+                               min=r.get("walk", 0), align="right", sep=", ")
+            y += self.ROW_H

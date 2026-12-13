@@ -1,12 +1,19 @@
 # Writing a module
 
-A module is a tile on the dashboard. It's one Python class with two methods, kept
-deliberately separate:
+A module is a tile on the dashboard: one Python class. Two methods do the work,
+kept deliberately separate:
 
 | method | does | may fail? |
 |---|---|---|
 | `async fetch(ctx)` | network I/O, returns JSON-able data | yes: the last good data is reused for up to `max_stale` seconds |
 | `render(c, box, data, ctx)` | draws into its box | no I/O, just drawing |
+
+Two more make it a good citizen of the adaptive layout:
+
+| method | does |
+|---|---|
+| `visible(data, ctx)` | return `False` when there's nothing worth showing; the tile disappears and its neighbours grow into the space |
+| `measure(c, width, data, ctx)` | the content height it would like, as an `int` or a `(minimum, preferred)` pair; used for slots sized `height: auto` |
 
 ## The smallest useful module
 
@@ -18,15 +25,20 @@ from kitchen import Module, register
 class Hello(Module):
     """Says hello."""
 
+    icon = "house"                      # card header symbol (see render/icons.py)
+
     class Options(Module.Options):      # validated from config.yaml
         name: str = "world"
 
     async def fetch(self, ctx):
         return {"greeting": f"Hello, {self.options.name}"}
 
+    def measure(self, c, width, data, ctx):
+        return 60                       # header + one line
+
     def render(self, c, box, data, ctx):
-        inner = self.header(c, box, "Hello")              # small-caps section label
-        c.text(inner.x, inner.y + 30, data["greeting"], "title")
+        inner = self.header(c, box, "Hello")                 # icon + title, returns the rest
+        c.text(inner.x, inner.y + 20, data["greeting"], "title2")
 ```
 
 ```yaml
@@ -37,12 +49,62 @@ pages:
   - id: home
     layout:
       rows:
-        - {module: hello, height: 80}
+        - {module: hello, height: auto}
         - ...
 ```
 
 Run `cd server && python -m kitchen preview` and open `preview/preview-home.png`.
 `python -m kitchen modules` lists every module type and its options.
+
+## Look and feel
+
+The dashboard follows Apple's Home app: content on rounded cards, one sans-serif
+family, a strict type ramp. The layout draws the card and its padding for you
+(`box` is the inside), so tiles line up without trying. Set `card = False` for
+things that sit directly on the page, like the clock, or override
+`has_card(slot)` to decide per variant.
+
+Text styles live in `server/kitchen/render/theme.py`, named after Apple's:
+
+| style | use |
+|---|---|
+| `large_title`, `title1`, `title2`, `title3` | big statements: a lead headline, the date |
+| `headline` | card titles, emphasis |
+| `body`, `callout`, `callout_strong` | list rows |
+| `subhead`, `subhead_strong` | secondary text, chips |
+| `footnote`, `footnote_strong`, `caption` | metadata, group labels, badges |
+| `temp_hero`, `temp_lg`, `value`, `value_sm`, `num`, `num_strong` | numbers (tabular where it matters) |
+
+Everything is 1-bit: black and white only, no grey. Use weight for hierarchy.
+Avoid dithered "grey" behind text.
+
+```python
+c.text(x, baseline, "Hi", "body", anchor="ls", max_width=200)   # returns width; ellipsizes
+c.measure("Hi", "body"); c.wrap(text, "body", width, max_lines=2)
+c.card(box); c.capsule(box); c.hline(x1, x2, y)
+c.badge(x, baseline, "LIVE")                                     # black capsule, white text
+self.header(c, box, "Title", "right note", icon="tram") -> remaining Box
+
+from kitchen.render import icons, components
+icons.weather_icon(c, Box(...), wmo_code, is_day)               # filled, SF Symbols style
+icons.symbol(c, Box(...), "calendar")                            # house, tram, calendar, sportscourt,
+                                                                  # newspaper, sunrise, sunset, drop,
+                                                                  # wind, warning, clock, moon, sun, cloud
+components.chip(c, x, y, "4:21 PM", "sunset")                   # Home-app style status capsule
+```
+
+## Knowing when to show
+
+Make `visible()` honest and the page sorts itself out. The built-in modules:
+
+- **calendar** shows only if an event is still to come in the slot's window (`days: 2` = today and tomorrow).
+- **sports** shows your teams only on game days: live, later today, or finished in the last `final_hours`.
+  League scoreboards appear only on days that league plays.
+- **cta_trains** hides when no trains are predicted.
+- **weather** adds chips only when they matter: wind gusts, poor air, high UV, NWS alerts.
+- **news** ticker with `only_breaking: true` appears only for breaking stories.
+
+A layout node can also be shown on a schedule: `when: {hours: "06:00-09:30", days: "mon-fri"}`.
 
 ## Fetching
 
@@ -59,33 +121,26 @@ async def fetch(self, ctx):
 
 Also available: `ctx.now` (aware datetime), `ctx.tz`, `ctx.location` (`latitude`,
 `longitude`), `ctx.app` (the whole config). Return plain JSON types; the result is
-cached between runs, encrypted.
+cached between runs, encrypted. A tile whose fetch fails with nothing cached is
+hidden rather than showing an error.
 
 Secrets go in `config.yaml` as `${ENV_VAR}` and in GitHub repository secrets. Also add
 them to the `env:` block of `.github/workflows/render.yml`.
 
-## Drawing
+Per-slot options from the layout (anything that isn't a layout key) arrive in
+`ctx.slot`. That's how one module offers several looks: `{module: weather, variant: week}`.
 
-`c` is a `Canvas` (see `server/kitchen/render/canvas.py`); `box` is your `Box(x, y, w, h)`.
+## Layout
 
-```python
-c.text(x, baseline, "Hi", "body", anchor="ls", max_width=200)   # returns width; ellipsizes
-c.measure("Hi", "body"); c.wrap(text, "body", width, max_lines=2)
-c.hline(x1, x2, y); c.vline(x, y1, y2); c.dotted_hline(x1, x2, y)
-c.rect(box); c.rounded(box, radius); c.pattern(box, 0.25)        # dithered "grey"
-c.badge(x, baseline, "LIVE")                                     # inverted pill
-icons.weather_icon(c, Box(...), wmo_code, is_day)                # kitchen.render.icons
-self.header(c, box, "Title", "right note") -> remaining Box
-```
+Pages are trees of `rows` and `columns` (full reference at the top of
+`server/kitchen/render/layout.py`):
 
-Text styles are named, so the whole look lives in `server/kitchen/render/theme.py`:
-`clock, display, display_sm, headline, title, date, italic, italic_sm` (serif) and
-`label, label_lg, badge, body, body_strong, body_lg, small, small_strong, num, num_strong,
-num_lg, num_xl` (sans). Everything is 1-bit: there is no grey, only black, white and
-dither patterns. Text 14 px and up reads well across a kitchen.
-
-Per-slot options from the layout arrive in `ctx.slot`. That's how one module offers
-several looks: `{module: weather, variant: week}`.
+- **Sizes:** `240` (px), `2fr` (a share of what's left), or `auto` (the module's own `measure()`).
+- **`grow: 1`:** leftover space goes to this child; otherwise the last child stretches, so edges line up.
+- **`priority`:** when space is short, `auto` tiles with lower priority shrink first.
+- **`wrap_below: 560`** on a columns node stacks it as rows when it's narrower than that. The home
+  page uses this to put the clock and the weather side by side once the right column disappears.
+- **`card: false`:** draw the slot directly on the page.
 
 ## Live widgets (drawn by the device)
 
@@ -94,12 +149,13 @@ blank and register a widget instead:
 
 ```python
 # re-evaluated every minute on the device
-ctx.live.text(Box(x, y, w, h), baseline, "title", "{h}:{mm}")
-ctx.live.text(Box(...), baseline, "small", "Inside {in_temp} · {in_rh}")
+ctx.live.text(Box(x, y, w, h), baseline, "title3", "{dddd}, {mmmm} {d}")
+ctx.live.text(Box(...), baseline, "subhead_strong", "{in_temp}  {in_rh}")
 
 # minutes until each time; the device keeps it fresh from a live provider if given
-ctx.live.countdown(Box(...), baseline, [epoch1, epoch2], style="num_lg", rest_style="num",
-                   unit_style="small", source={"p": "cta", "m": map_id, "s": stop_id, "r": route})
+ctx.live.countdown(Box(...), baseline, [epoch1, epoch2], style="value", rest_style="subhead_strong",
+                   unit_style="footnote", sep=", ", align="right",
+                   source={"p": "cta", "m": map_id, "s": stop_id, "r": route})
 
 # frames shown in turn (e.g. rotating headlines), one per `every` seconds
 ctx.live.cycle(box, [img1, img2, img3], every=60)

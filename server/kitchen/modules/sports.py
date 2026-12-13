@@ -4,6 +4,8 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 from kitchen import Box, Canvas, Module, fetch, register
+from kitchen.module import hm
+from kitchen.render.theme import HEADER_H
 
 BASE = "https://site.api.espn.com/apis/site/v2/sports/"
 LEAGUES = {
@@ -44,16 +46,22 @@ def _game(e: dict, league: str) -> dict:
 
 @register("sports")
 class Sports(Module):
-    """Your teams' scores and schedules, league scoreboards and headlines (ESPN)."""
+    """Your teams' games, today's league scoreboards and sports headlines (ESPN).
+
+    Shows up only when there's something to see: a game of yours that is live, on
+    today, or just finished; a league scoreboard only on days that league plays.
+    """
 
     ttl = 300
+    icon = "sportscourt"
 
     class Options(Module.Options):
         teams: list[str] = []            # "nfl:CHI", "nba:CLE", "ncaaf:194" (ESPN abbreviation or id)
         leagues: list[str] = ["nfl", "nba"]  # league-wide scoreboards + headlines
         days_back: int = 3
         days_ahead: int = 7
-        title: str = "Scores"
+        final_hours: int = 15            # keep a final score up this long after the start (morning after)
+        title: str = "Games"
 
     async def fetch(self, ctx):
         now = datetime.now(timezone.utc)
@@ -108,62 +116,91 @@ class Sports(Module):
                 "headlines": heads[:16]}
 
     # ------------------------------------------------------------------ render
+    ROW_H = 32
+
+    @staticmethod
+    def _start(g: dict, tz) -> datetime:
+        return datetime.fromisoformat(g["start"].replace("Z", "+00:00")).astimezone(tz)
+
+    def _relevant(self, g: dict, now: datetime) -> bool:
+        """Live, on today, or finished within the last `final_hours` (last night's result at breakfast)."""
+        start = self._start(g, now.tzinfo)
+        if g["state"] == "in":
+            return True
+        if g["state"] == "pre":
+            return start.date() == now.date()
+        return (now - start).total_seconds() <= self.options.final_hours * 3600
+
+    def _my_games(self, data, ctx) -> list[dict]:
+        order = {"in": 0, "pre": 1, "post": 2}
+        games = [g for g in data["mine"] if self._relevant(g, ctx.now)]
+        return sorted(games, key=lambda g: (order.get(g["state"], 3), g["start"]))
+
+    def _boards(self, data, ctx) -> list[tuple[str, list[dict]]]:
+        order = {"in": 0, "pre": 1, "post": 2}
+        out = []
+        for lg, games in data["boards"].items():
+            today = [g for g in games if self._start(g, ctx.tz).date() == ctx.now.date() or g["state"] == "in"]
+            if today:
+                out.append((lg, sorted(today, key=lambda g: (order.get(g["state"], 3), g["start"]))))
+        return out
+
+    def visible(self, data, ctx) -> bool:
+        v = ctx.slot.get("variant", "teams")
+        if v == "teams":
+            return bool(self._my_games(data, ctx))
+        if v == "scores":
+            return bool(self._boards(data, ctx))
+        return bool(data["headlines"])
+
+    def measure(self, c: Canvas, width: int, data, ctx):
+        v = ctx.slot.get("variant", "teams")
+        if v == "teams":
+            n = len(self._my_games(data, ctx))
+            return (HEADER_H + self.ROW_H - 6, HEADER_H + self.ROW_H * min(n, 4) - 6)
+        return None
+
     def render(self, c: Canvas, box: Box, data, ctx) -> None:
         v = ctx.slot.get("variant", "teams")
         {"teams": self._teams, "scores": self._scores, "headlines": self._headlines}[v](c, box, data, ctx)
 
-    def _rank(self, g: dict, now: datetime) -> tuple:
-        start = datetime.fromisoformat(g["start"].replace("Z", "+00:00"))
-        age = (now - start).total_seconds() / 3600
+    def _status(self, g: dict, ctx) -> tuple[str, bool]:
+        """(text, is_live) for the right-hand status column."""
         if g["state"] == "in":
-            return (0, start)
-        if g["state"] == "pre" and start.astimezone(now.tzinfo).date() == now.date():
-            return (1, start)
-        if g["state"] == "post" and age < 40:
-            return (2, -start.timestamp())
-        if g["state"] == "pre":
-            return (3, start)
-        return (4, -start.timestamp())
+            return g["detail"].replace(" - ", " "), True
+        if g["state"] == "post":
+            return ("Final" if "OT" not in g["detail"] else g["detail"].replace("/", " ")), False
+        st = self._start(g, ctx.tz)
+        day = "" if st.date() == ctx.now.date() else st.strftime("%a ")
+        return day + hm(st), False
 
     def _teams(self, c: Canvas, box: Box, data, ctx) -> None:
-        games = sorted(data["mine"], key=lambda g: self._rank(g, ctx.now))
-        inner = self.header(c, box, self.options.title)
-        if not games:
-            c.text(inner.x, inner.y + 20, "No games for your teams this week.", "italic")
-            return
-        row_h = 24
-        n = max(1, (inner.h + 6) // row_h)
-        y = inner.y + 15
+        games = self._my_games(data, ctx)
+        live = sum(g["state"] == "in" for g in games)
+        inner = self.header(c, box, self.options.title, f"{live} live" if live else None)
+        n = max(1, min(len(games), (inner.h + 8) // self.ROW_H))
+        y = inner.y - 6
         for g in games[:n]:
-            self._row(c, inner, y, g, ctx.now)
-            y += row_h
+            self._game_row(c, inner, y + 21, g, ctx)
+            y += self.ROW_H
 
-    def _row(self, c: Canvas, box: Box, y: int, g: dict, now: datetime) -> None:
-        start = datetime.fromisoformat(g["start"].replace("Z", "+00:00")).astimezone(now.tzinfo)
-        status_w = 62
-        if g["state"] == "in":
-            c.badge(box.x, y, "Live", "badge", pad_x=6)
-            right = g["detail"]
-        elif g["state"] == "post":
-            c.text(box.x, y, "Final" if "OT" not in g["detail"] else g["detail"].replace("/", " / "), "label")
-            right = "Today" if start.date() == now.date() else \
-                "Yesterday" if start.date() == now.date() - timedelta(days=1) else start.strftime("%a")
+    def _game_row(self, c: Canvas, box: Box, bl: int, g: dict, ctx) -> None:
+        text, live = self._status(g, ctx)
+        if live:
+            sb = c.badge(box.r, bl - 1, text, "caption", anchor="r", pad_x=8)
+            sw = sb.w
         else:
-            day = "Today" if start.date() == now.date() else \
-                "Tmrw" if start.date() == now.date() + timedelta(days=1) else start.strftime("%a")
-            c.text(box.x, y, day, "label")
-            t = f"{start.hour % 12 or 12}:{start.minute:02d}{'a' if start.hour < 12 else 'p'}"
-            right = t + (f" · {g['tv']}" if g.get("tv") else "")
-        rw = c.measure(right, "small")
-        c.text(box.r, y, right, "small", anchor="rs")
-        x = box.x + status_w
-        limit = box.r - rw - 12
+            sw = c.text(box.r, bl, text, "subhead", anchor="rs")
+        x0 = box.x
+        lw = c.text(x0, bl, LEAGUES[g["league"]][1], "footnote_strong")
+        x0 += max(lw, 34) + 10
+        avail = box.r - sw - 12 - x0
         a, h = g["away"], g["home"]
-        live_or_done = g["state"] in ("in", "post")
+        scored = g["state"] in ("in", "post")
 
-        def bold(t, other):
+        def lead(t, other) -> bool:
             if g["state"] == "post":
-                return t.get("winner")
+                return bool(t.get("winner"))
             if g["state"] == "in":
                 try:
                     return int(t.get("score") or 0) > int(other.get("score") or 0)
@@ -171,74 +208,72 @@ class Sports(Module):
                     return False
             return False
 
+        def width(key: str) -> int:
+            w = c.measure(" @ ", "footnote") + 8
+            for t in (a, h):
+                w += c.measure(t.get(key) or t.get("abbr", ""), "callout_strong")
+                if scored:
+                    w += 7 + c.measure(str(t.get("score") or "0"), "value_sm")
+            return w
+
+        key = "name" if width("name") <= avail else "abbr"
+        x = x0
         for i, (t, other) in enumerate(((a, h), (h, a))):
-            st = "body_strong" if bold(t, other) else "body"
-            name = t.get("name", "")
-            avail = (limit - x) - (28 if live_or_done else 0) - (24 if i == 0 else 0)
-            x += c.text(x, y, name, st, max_width=max(20, avail if i else avail // 2))
-            if live_or_done and t.get("score") is not None:
-                x += 6 + c.text(x + 6, y, str(t["score"]), "num_strong" if bold(t, other) else "num")
+            strong = lead(t, other) or not scored
+            x += c.text(x, bl, t.get(key) or t.get("abbr", ""), "callout_strong" if strong else "callout")
+            if scored:
+                x += 7 + c.text(x + 7, bl, str(t.get("score") or "0"), "value_sm" if strong else "num")
             if i == 0:
-                x += 8 + c.text(x + 8, y, "@", "small") + 8
+                x += 4 + c.text(x + 4, bl, "@", "footnote") + 4
 
     def _scores(self, c: Canvas, box: Box, data, ctx) -> None:
-        """League scoreboards in aligned columns: AWY 21  HOM 17   Final."""
-        boards = [(lg, g) for lg, g in data["boards"].items()]
-        if not boards:
-            return
-        row_h, head_h = 19, 24
-        budget = box.h - len(boards) * (head_h + 8)
-        rows_each = max(2, budget // row_h // len(boards))
-        y = box.y
-        order = {"in": 0, "pre": 1, "post": 2}
+        """Today's games league by league, in aligned columns."""
+        boards = self._boards(data, ctx)
+        live = sum(g["state"] == "in" for _, games in boards for g in games)
+        inner = self.header(c, box, ctx.slot.get("title", "Today" if box.w < 260 else "Today's Games"),
+                            f"{live} live" if live else None)
+        row_h, head_h = 21, 22
+        budget = inner.h - len(boards) * head_h
+        rows_each = max(1, budget // row_h // max(1, len(boards)))
+        y = inner.y - 4
         for lg, games in boards:
-            if y > box.b - head_h - row_h:
+            if y + head_h + row_h > inner.b + 6:
                 break
-            games = sorted(games, key=lambda g: (order.get(g["state"], 3), g["start"]))
-            live = sum(g["state"] == "in" for g in games)
-            inner = self.header(c, Box(box.x, y, box.w, box.b - y), f"{LEAGUES[lg][1]} today",
-                                f"{live} live" if live else None)
-            if not games:
-                c.text(inner.x, inner.y + 14, "No games today", "italic_sm")
-                y = inner.y + 30
-                continue
-            shown = games[:rows_each] if len(games) > rows_each else games
-            if len(games) > rows_each:
-                shown = games[: rows_each - 1]
-            cy = inner.y + 12
+            c.text(inner.x, y + 14, LEAGUES[lg][1], "footnote_strong")
+            y += head_h
+            shown = games if len(games) <= rows_each else games[: rows_each - 1]
             for g in shown:
+                bl = y + 13
                 a, h = g["away"], g["home"]
-                x0 = inner.x
+                text, is_live = self._status(g, ctx)
                 if g["state"] == "pre":
-                    st = datetime.fromisoformat(g["start"].replace("Z", "+00:00")).astimezone(ctx.tz)
-                    status = f"{st.hour % 12 or 12}:{st.minute:02d}{'a' if st.hour < 12 else 'p'}"
-                    c.text(x0, cy, f"{a['abbr']}  @  {h['abbr']}", "small")
+                    c.text(inner.x, bl, f"{a['abbr']} @ {h['abbr']}", "subhead")
                 else:
-                    status = "Final" if g["state"] == "post" else g["detail"].replace(" - ", " ")
                     for i, t in enumerate((a, h)):
-                        win = t.get("winner") if g["state"] == "post" else False
-                        stl = "small_strong" if win else "small"
-                        cx = x0 + i * 80
-                        c.text(cx, cy, t["abbr"], stl)
-                        c.text(cx + 62, cy, str(t.get("score") or "0"), stl, anchor="rs")
-                c.text(inner.r, cy, status, "small", anchor="rs", max_width=inner.r - x0 - 170)
-                cy += row_h
+                        win = bool(t.get("winner")) if g["state"] == "post" else False
+                        cx = inner.x + i * 70
+                        c.text(cx, bl, t["abbr"], "subhead_strong" if win else "subhead")
+                        c.text(cx + 58, bl, str(t.get("score") or "0"), "num_strong" if win else "num", anchor="rs")
+                room = max(0, inner.r - inner.x - 136)
+                st = "footnote_strong" if is_live else "footnote"
+                if c.measure(text, st) > room and " " in text:
+                    text = text.split()[-1]  # "13:34 3rd" -> "3rd"
+                c.text(inner.r, bl, text, st, anchor="rs", max_width=room)
+                y += row_h
             if len(shown) < len(games):
-                c.text(inner.x, cy, f"+ {len(games) - len(shown)} more", "italic_sm")
-                cy += row_h
-            y = cy + 4
-            if y < box.b - 30:
-                c.dotted_hline(box.x, box.r, y - 8, 2)
+                c.text(inner.x, y + 13, f"{len(games) - len(shown)} more", "footnote")
+                y += row_h
+            y += 4
 
     def _headlines(self, c: Canvas, box: Box, data, ctx) -> None:
-        inner = self.header(c, box, "Sports headlines")
-        y = inner.y + 4
+        inner = self.header(c, box, "Sports")
+        y = inner.y - 4
         for h in data["headlines"]:
-            lines = c.wrap(h["headline"], "small_strong", inner.w - 44, max_lines=2)
-            need = 18 * len(lines) + 8
-            if y + need > inner.b + 4:
+            lines = c.wrap(h["headline"], "subhead_strong", inner.w - 46, max_lines=2)
+            need = 19 * len(lines) + 10
+            if y + need > inner.b + 6:
                 break
-            c.text(inner.x, y + 14, h["league"], "label")
+            c.text(inner.x, y + 15, h["league"], "footnote_strong")
             for i, ln in enumerate(lines):
-                c.text(inner.x + 44, y + 14 + i * 18, ln, "small_strong")
+                c.text(inner.x + 46, y + 15 + i * 19, ln, "subhead_strong")
             y += need

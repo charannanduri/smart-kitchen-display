@@ -32,7 +32,7 @@ class Location(_Strict):
 class Display(_Strict):
     width: int = 800
     height: int = 480
-    margin: int = 18
+    margin: int = 16
     timezone: str = "America/Chicago"
     units: Literal["imperial", "metric"] = "imperial"
     clock_24h: bool = False

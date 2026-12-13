@@ -1,8 +1,15 @@
-"""Typography and spacing for a 1-bit e-paper canvas.
+"""Typography, spacing and surfaces for a 1-bit e-paper canvas.
 
-Everything visual that a module might want to tweak lives here, so modules ask for
-a *named style* ("label", "body", "display"...) instead of picking fonts and sizes.
-Changing the look of the whole dashboard is then a one-file edit.
+The look follows Apple's Home app: one sans-serif family in a strict type ramp,
+content grouped on rounded cards, and generous, consistent spacing. Modules ask
+for a *named style* ("headline", "body", "footnote"...) instead of picking fonts
+and sizes, so the whole dashboard is restyled from this one file.
+
+The typeface is Inter, the open-source face closest to Apple's San Francisco.
+Like SF, it has optical sizes, picked automatically: a "Display" cut (tighter,
+finer) at 32 px and up, a sturdier "Text" cut for small sizes.
+San Francisco itself isn't used because its license only covers mock-ups of
+Apple-platform software and forbids redistribution (this repository is public).
 """
 from __future__ import annotations
 
@@ -14,8 +21,6 @@ from PIL import ImageFont, features
 
 FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 
-SERIF = "InstrumentSerif-Regular.ttf"
-SERIF_ITALIC = "InstrumentSerif-Italic.ttf"
 SANS = "Inter[opsz,wght].ttf"  # variable: opsz 14..32, wght 100..900
 
 HAS_RAQM = features.check("raqm")
@@ -29,10 +34,11 @@ WHITE = 255
 class Style:
     font: str
     size: int
-    weight: int = 400          # only used by variable fonts
-    tracking: float = 0.0      # extra px between letters
+    weight: int = 400            # variable-font weight axis
+    tracking: float = 0.0        # extra px between letters (disables kerning; use sparingly)
     upper: bool = False
-    tabular: bool = False      # tabular figures (needs raqm)
+    tabular: bool = False        # tabular figures, so columns of numbers line up
+    feat: tuple[str, ...] = ()   # extra OpenType features, e.g. ("case",) centres colons on digits
 
     def with_(self, **kw) -> "Style":
         return replace(self, **kw)
@@ -45,7 +51,8 @@ class Style:
     def features(self) -> list[str] | None:
         if not HAS_RAQM:
             return None
-        return ["tnum"] if self.tabular else None
+        f = (["tnum"] if self.tabular else []) + list(self.feat)
+        return f or None
 
 
 @lru_cache(maxsize=256)
@@ -70,33 +77,42 @@ def _load(font: str, size: int, weight: int) -> ImageFont.FreeTypeFont:
     return f
 
 
+def sans(size: int, weight: int = 400, **kw) -> Style:
+    return Style(SANS, size, weight, **kw)
+
+
 # ---------------------------------------------------------------------------
-# The type scale. Sizes are chosen for a 7.5" 800x480 panel viewed from ~2 m.
+# The type ramp, after Apple's text styles, scaled for a 7.5" 800x480 panel
+# read from across a kitchen. Weights are a touch heavier than on a phone so
+# strokes survive 1-bit rendering.
 # ---------------------------------------------------------------------------
 STYLES: dict[str, Style] = {
-    # Serif display faces (Instrument Serif): the "editorial" voice
-    "clock": Style(SERIF, 142),
-    "display": Style(SERIF, 72),
-    "display_sm": Style(SERIF, 52),
-    "headline": Style(SERIF, 34),
-    "title": Style(SERIF, 26),
-    "date": Style(SERIF_ITALIC, 29),
-    "italic": Style(SERIF_ITALIC, 21),
-    "italic_sm": Style(SERIF_ITALIC, 18),
-    # Sans (Inter): the "data" voice
-    "label": Style(SANS, 12, 700, tracking=1.6, upper=True),
-    "label_lg": Style(SANS, 14, 700, tracking=1.8, upper=True),
-    "badge": Style(SANS, 12, 800, tracking=0.6, upper=True),
-    "body": Style(SANS, 16, 480),
-    "body_strong": Style(SANS, 16, 650),
-    "body_lg": Style(SANS, 19, 560),
-    "small": Style(SANS, 14, 500),
-    "small_strong": Style(SANS, 14, 680),
-    "num": Style(SANS, 16, 560, tabular=True),
-    "num_strong": Style(SANS, 16, 720, tabular=True),
-    "num_lg": Style(SANS, 22, 720, tabular=True),
-    "num_xl": Style(SANS, 30, 700, tabular=True),
+    "large_title": sans(34, 700),
+    "title1": sans(28, 700),
+    "title2": sans(22, 700),
+    "title3": sans(20, 620),
+    "headline": sans(17, 650),
+    "body": sans(17, 460),
+    "callout": sans(16, 460),
+    "callout_strong": sans(16, 640),
+    "subhead": sans(15, 470),
+    "subhead_strong": sans(15, 640),
+    "footnote": sans(13, 520),
+    "footnote_strong": sans(13, 680),
+    "caption": sans(12, 700),
+    # numbers
+    "temp_hero": sans(68, 330),
+    "temp_lg": sans(40, 380),
+    "value": sans(22, 650, tabular=True),
+    "value_sm": sans(17, 640, tabular=True),
+    "num": sans(15, 500, tabular=True),
+    "num_strong": sans(15, 660, tabular=True),
 }
+
+
+def clock_style(size: int) -> Style:
+    """The big clock: Display cut, semibold, with the colon centred on the digits."""
+    return sans(size, 600, feat=("case",))
 
 
 def style(name: str | Style) -> Style:
@@ -108,8 +124,13 @@ def style(name: str | Style) -> Style:
         raise KeyError(f"unknown text style {name!r}; known: {', '.join(STYLES)}") from None
 
 
-# Spacing scale
-GAP = 16          # space between sibling layout cells (dividers sit in the middle)
-PAD = 0           # inner padding of a cell
-RULE = 1          # hairline weight
-RULE_HEAVY = 3
+# ---------------------------------------------------------------------------
+# Spacing and surfaces
+# ---------------------------------------------------------------------------
+MARGIN = 16        # page edge
+GAP = 12           # between cards
+CARD_RADIUS = 16
+CARD_STROKE = 2
+CARD_PAD_X = 14
+CARD_PAD_Y = 11
+HEADER_H = 30      # card header row (icon + title), including the space below it

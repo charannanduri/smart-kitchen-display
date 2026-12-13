@@ -18,7 +18,7 @@ Writing a new one is a single file:
             return {"greeting": f"Hello, {self.options.name}"}
 
         def render(self, c, box, data, ctx):
-            c.text(box.x, box.y + 30, data["greeting"], "title")
+            c.text(box.x, box.y + 24, data["greeting"], "title2")
 
 Drop it in plugins/ (or kitchen/modules/), add it to config.yaml, done.
 """
@@ -32,6 +32,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from .render.canvas import Box, Canvas
+from .render.theme import HEADER_H
 
 if TYPE_CHECKING:
     from .config import AppConfig
@@ -70,12 +71,21 @@ class RenderContext:
 
 
 class Module:
-    """Base class. Subclasses set `type_name` via @register and override fetch/render."""
+    """Base class. Subclasses set `type_name` via @register and override fetch/render.
+
+    Optional, for an adaptive layout:
+      visible(data, ctx)          -> False hides the tile; neighbours take its space
+      measure(c, width, data, ctx) -> preferred content height, or (min, preferred)
+    """
 
     type_name: ClassVar[str] = ""
     #: how long fetched data stays fresh; a failed fetch falls back to cached data up to `max_stale`
     ttl: ClassVar[int] = 600
     max_stale: ClassVar[int] = 6 * 3600
+    #: drawn on a rounded card (the layout adds the card and its padding)
+    card: ClassVar[bool] = True
+    #: symbol shown in the card header (see render.icons.SYMBOLS)
+    icon: ClassVar[str | None] = None
 
     class Options(BaseModel):
         model_config = ConfigDict(extra="forbid")
@@ -91,23 +101,61 @@ class Module:
     def render(self, c: Canvas, box: Box, data: Any, ctx: RenderContext) -> None:
         raise NotImplementedError
 
-    # ------------------------------------------------------------ helpers
-    def render_message(self, c: Canvas, box: Box, title: str, message: str) -> None:
-        """Default look for empty/error/setup states: quiet, never alarming."""
-        c.text(box.x, box.y + c.cap_height("label"), title, "label")
-        lines = c.wrap(message, "italic_sm", box.w, max_lines=max(1, (box.h - 24) // 22))
-        y = box.y + 24 + c.ascent("italic_sm") - 4
-        for ln in lines:
-            c.text(box.x, y, ln, "italic_sm")
-            y += 22
+    def has_card(self, slot: dict[str, Any]) -> bool:
+        """Whether this slot is drawn on a card; override to vary by variant."""
+        return self.card
 
-    def header(self, c: Canvas, box: Box, title: str, right: str | None = None) -> Box:
-        """Section label in tracked small caps, with an optional right-aligned note.
+    def visible(self, data: Any, ctx: RenderContext) -> bool:
+        """Is there anything worth showing right now? Hidden tiles give their space away."""
+        return True
+
+    def measure(self, c: Canvas, width: int, data: Any, ctx: RenderContext) -> int | tuple[int, int] | None:
+        """Content height this tile would like at `width` (without card padding).
+
+        Return an int, a (minimum, preferred) pair, or None to take whatever the
+        layout gives. Only used for slots sized `height: auto`.
+        """
+        return None
+
+    # ------------------------------------------------------------ helpers
+    def header(self, c: Canvas, box: Box, title: str, right: str | None = None, icon: str | None = None) -> Box:
+        """Card header: a symbol and a semibold title, with an optional note on the right.
 
         Returns the box remaining below the header.
         """
-        cap = c.cap_height("label")
-        c.text(box.x, box.y + cap, title, "label")
+        from .render import icons  # local import: icons imports canvas
+
+        icon = icon if icon is not None else self.icon
+        bl = box.y + 15
+        x = box.x
+        if icon:
+            icons.symbol(c, Box(x, box.y + 1, 18, 18), icon)
+            x += 25
+        tw = c.text(x, bl, title, "headline")
         if right:
-            c.text(box.r, box.y + cap, right, "label", anchor="rs")
-        return Box(box.x, box.y + cap + 10, box.w, box.h - cap - 10)
+            c.text(box.r, bl, right, "subhead", anchor="rs", max_width=max(0, box.r - x - tw - 12))
+        return Box(box.x, box.y + HEADER_H, box.w, max(0, box.h - HEADER_H))
+
+    def message_height(self, c: Canvas, width: int, message: str) -> int:
+        return HEADER_H + 20 * len(c.wrap(message, "callout", width, max_lines=3)) - 4
+
+    def render_message(self, c: Canvas, box: Box, title: str, message: str) -> None:
+        """Setup hints and similar notes: quiet, never alarming."""
+        inner = self.header(c, box, title)
+        y = inner.y + 12
+        for ln in c.wrap(message, "callout", box.w, max_lines=max(1, (inner.h + 6) // 20)):
+            c.text(box.x, y, ln, "callout")
+            y += 20
+
+
+def hm(d: datetime, *, ampm: bool = True, space: bool = True) -> str:
+    """'6:30 PM' (or '6:30' with ampm=False). Minutes are dropped on the hour when ampm and short."""
+    t = f"{d.hour % 12 or 12}:{d.minute:02d}"
+    if not ampm:
+        return t
+    return f"{t}{' ' if space else ''}{'AM' if d.hour < 12 else 'PM'}"
+
+
+def hour_label(d: datetime) -> str:
+    """'3 PM', as Apple Weather labels hours."""
+    return f"{d.hour % 12 or 12} {'AM' if d.hour < 12 else 'PM'}"

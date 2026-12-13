@@ -21,6 +21,7 @@ class Note(Module):
     """A short note from a text URL (e.g. a secret Gist) or from config."""
 
     ttl = 300
+    icon = "newspaper"
 
     class Options(Module.Options):
         url: str = ""
@@ -36,10 +37,10 @@ class Note(Module):
 
     def render(self, c: Canvas, box: Box, data, ctx) -> None:
         inner = self.header(c, box, self.options.title)
-        y = inner.y + c.ascent("italic") - 2
+        y = inner.y + 12
         for para in data["text"].splitlines():
-            for line in c.wrap(para, "italic", inner.w, max_lines=6) or [""]:
-                if y > inner.b:
+            for line in c.wrap(para, "callout", inner.w, max_lines=6) or [""]:
+                if y > inner.b + 4:
                     return
-                c.text(inner.x, y, line, "italic")
-                y += 25
+                c.text(inner.x, y, line, "callout")
+                y += 21

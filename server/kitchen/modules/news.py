@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import feedparser
 
 from kitchen import Box, Canvas, Module, fetch, register
+from kitchen.module import hm
 from kitchen.render.theme import BLACK, WHITE
 
 _TAG = re.compile(r"<[^>]+>")
@@ -35,9 +36,14 @@ class FeedSpec(Module.Options):
 
 @register("news")
 class News(Module):
-    """Headlines from RSS feeds, clustered across sources so big stories rise; breaking-news detection."""
+    """Headlines from RSS feeds, clustered across sources so big stories rise; breaking-news detection.
+
+    Variants: ticker (a rotating headline capsule; `only_breaking: true` hides it
+    unless there's breaking news), briefing (lead story + list), list.
+    """
 
     ttl = 300
+    icon = "newspaper"
 
     class Options(Module.Options):
         feeds: list[FeedSpec]
@@ -95,6 +101,15 @@ class News(Module):
         return {"items": out[:40]}
 
     # ------------------------------------------------------------------ render
+    def has_card(self, slot) -> bool:
+        return slot.get("variant", "ticker") != "ticker"  # the ticker is its own capsule
+
+    def visible(self, data, ctx) -> bool:
+        items = data["items"]
+        if ctx.slot.get("variant", "ticker") == "ticker" and ctx.slot.get("only_breaking"):
+            return any(i["breaking"] for i in items)
+        return bool(items)
+
     def render(self, c: Canvas, box: Box, data, ctx) -> None:
         v = ctx.slot.get("variant", "ticker")
         {"ticker": self._ticker, "briefing": self._briefing, "list": self._list}[v](c, box, data, ctx)
@@ -103,29 +118,34 @@ class News(Module):
         if not it.get("ts"):
             return ""
         d = datetime.fromtimestamp(it["ts"], ctx.tz)
-        t = f"{d.hour % 12 or 12}:{d.minute:02d}{'a' if d.hour < 12 else 'p'}"
-        return t if d.date() == ctx.now.date() else d.strftime("%a ") + t
+        mins = (ctx.now - d).total_seconds() / 60
+        if 0 <= mins < 60:
+            return f"{max(1, round(mins))}m ago"
+        if 0 <= mins < 12 * 60:
+            return f"{round(mins / 60)}h ago"
+        return hm(d) if d.date() == ctx.now.date() else d.strftime("%a ") + hm(d)
 
     def _ticker(self, c: Canvas, box: Box, data, ctx) -> None:
-        items = data["items"][: self.options.ticker_items]
+        """A capsule under the page that rotates through the top stories (on the device, every minute)."""
+        items = data["items"]
+        if ctx.slot.get("only_breaking"):
+            items = [i for i in items if i["breaking"]]
+        items = items[: self.options.ticker_items]
         frames = []
         for it in items:
             f = Canvas(box.w, box.h)
-            bl = box.h // 2 + c.cap_height("body_strong") // 2
-            meta = f"{it['source']}  ·  {self._when(it, ctx)}".strip(" ·")
+            outer = Box(0, 0, box.w, box.h)
+            bl = box.h // 2 + f.cap_height("callout_strong") // 2
+            ink = WHITE if it["breaking"] else BLACK
             if it["breaking"]:
-                # Breaking news inverts the whole bar so it reads from across the room.
-                f.rect(Box(0, 0, box.w, box.h), fill=BLACK)
-                cap = f.cap_height("badge")
-                b = Box(8, bl - cap - 4, f.measure("Breaking", "badge") + 12, cap + 9)
-                f.rounded(b, 3, fill=WHITE)
-                f.text(b.x + 6, bl, "Breaking", "badge", fill=BLACK)
-                mw = f.text(box.w - 8, bl, meta, "small", anchor="rs", fill=WHITE)
-                f.text(b.r + 12, bl, it["title"], "body_strong", max_width=box.w - b.r - mw - 30, fill=WHITE)
+                f.capsule(outer, fill=BLACK)
+                b = f.badge(10, bl - 1, "Breaking", "caption", pad_x=9, invert=False)
             else:
-                b = f.badge(0, bl, "Latest", "badge", pad_x=6, pad_y=4)
-                mw = f.text(box.w, bl, meta, "small", anchor="rs")
-                f.text(b.r + 12, bl, it["title"], "body_strong", max_width=box.w - b.w - mw - 30)
+                f.capsule(outer, fill=WHITE, outline=BLACK, width=2)
+                b = f.badge(10, bl - 1, "Latest", "caption", pad_x=9)
+            meta = " · ".join(x for x in (it["source"], self._when(it, ctx)) if x)
+            mw = f.text(box.w - 18, bl, meta, "footnote", anchor="rs", fill=ink)
+            f.text(b.r + 12, bl, it["title"], "callout_strong", max_width=box.w - b.r - mw - 44, fill=ink)
             frames.append(f.to_1bit())
         if frames:
             c.image.paste(frames[0].convert("L"), (box.x, box.y))
@@ -133,48 +153,48 @@ class News(Module):
 
     def _briefing(self, c: Canvas, box: Box, data, ctx) -> None:
         items = data["items"]
-        inner = self.header(c, box, self.options.title, ctx.now.strftime("%A %-I:%M %p") if False else None)
+        inner = self.header(c, box, self.options.title)
         if not items:
             return
         lead = items[0]
-        y = inner.y + 4
-        lines = c.wrap(lead["title"], "headline", inner.w, max_lines=3)
-        asc = c.ascent("headline")
-        for i, ln in enumerate(lines):
-            c.text(inner.x, y + asc - 6 + i * 34, ln, "headline")
-        y += asc - 6 + (len(lines) - 1) * 34 + 22
-        meta = "  ·  ".join(lead["sources"][:3]) + "  ·  " + self._when(lead, ctx)
+        y = inner.y - 4
+        for i, ln in enumerate(c.wrap(lead["title"], "title2", inner.w, max_lines=3)):
+            y += 27
+            c.text(inner.x, y, ln, "title2")
+        y += 22
+        x = inner.x
         if lead["breaking"]:
-            b = c.badge(inner.x, y, "Breaking", "badge")
-            c.text(b.r + 8, y, meta, "label")
-        else:
-            c.text(inner.x, y, meta, "label")
-        y += 8
+            x = c.badge(x, y - 1, "Breaking", "caption", pad_x=8).r + 8
+        c.text(x, y, " · ".join(lead["sources"][:3] + [self._when(lead, ctx)]), "footnote_strong")
+        summary = lead.get("summary") or ""
+        if summary and len(_words(summary[: len(lead["title"]) + 20]) & _words(lead["title"])) >= 0.6 * max(
+                1, len(_words(lead["title"]))):
+            summary = ""  # aggregators repeat the headline as the summary
+        lead = {**lead, "summary": summary}
         if lead.get("summary"):
-            for ln in c.wrap(lead["summary"], "italic_sm", inner.w, max_lines=2):
+            for ln in c.wrap(lead["summary"], "callout", inner.w, max_lines=2):
                 y += 21
-                c.text(inner.x, y, ln, "italic_sm")
-        y += 14
+                c.text(inner.x, y, ln, "callout")
+        y += 16
         c.hline(inner.x, inner.r, y, 1)
-        y += 6
-        self._list_items(c, Box(inner.x, y, inner.w, inner.b - y), items[1:], ctx)
+        self._list_items(c, Box(inner.x, y + 4, inner.w, inner.b - y - 4), items[1:], ctx)
 
     def _list(self, c: Canvas, box: Box, data, ctx) -> None:
         inner = self.header(c, box, self.options.title)
-        self._list_items(c, inner, data["items"], ctx)
+        self._list_items(c, Box(inner.x, inner.y - 6, inner.w, inner.h + 6), data["items"], ctx)
 
     def _list_items(self, c: Canvas, box: Box, items: list[dict], ctx) -> None:
         y = box.y
         for it in items:
-            lines = c.wrap(it["title"], "body_strong", box.w, max_lines=2)
-            need = 19 * len(lines) + 20
-            if y + need > box.b + 2:
+            lines = c.wrap(it["title"], "callout_strong", box.w, max_lines=2)
+            need = 20 * len(lines) + 24
+            if y + need > box.b + 4:
                 break
             for i, ln in enumerate(lines):
-                c.text(box.x, y + 15 + i * 19, ln, "body_strong")
-            meta_y = y + 15 + len(lines) * 19 - 1
+                c.text(box.x, y + 17 + i * 20, ln, "callout_strong")
+            meta_y = y + 17 + len(lines) * 20
             x = box.x
             if it["breaking"]:
-                x = c.badge(x, meta_y, "Breaking", "badge", pad_y=2).r + 6
-            c.text(x, meta_y, f"{it['source']}  ·  {self._when(it, ctx)}", "label")
-            y += need + 4
+                x = c.badge(x, meta_y - 1, "Breaking", "caption", pad_x=7, pad_y=3).r + 7
+            c.text(x, meta_y, " · ".join(v for v in (it["source"], self._when(it, ctx)) if v), "footnote")
+            y += need

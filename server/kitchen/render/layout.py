@@ -1,26 +1,50 @@
-"""Tiling layout: a page is a tree of rows/columns whose leaves are module slots.
+"""Adaptive layout: a page is a tree of rows and columns whose leaves are module slots.
 
     layout:
       rows:
         - columns:
-            - width: 292
+            - rows:
+                - {module: clock, height: auto}
+                - {module: weather, variant: week}
+            - width: 384
               rows:
-                - {module: clock, height: 150}
-                - {module: weather}
-            - {module: calendar}
-        - {module: ticker, height: 36}
+                - {module: calendar, height: auto, grow: 1}
+                - {module: trains, height: auto}
+        - {module: headlines, variant: ticker, height: 40}
 
-Sizes are pixels or "<n>fr" (a share of the space left over; default 1fr).
-Siblings are separated by theme.GAP, with a hairline divider drawn in the gap
-unless the node says `divider: false`.
+Sizes (width in columns, height in rows):
+  240        fixed pixels
+  2fr        a share of the space left over (the default is 1fr)
+  auto       as much as the module asks for (Module.measure), shrinking down to
+             its minimum when space is short
+
+The layout adapts to what there is to show:
+  * A slot whose module has nothing to show (Module.visible() is False, e.g. no
+    events today) is removed, and its siblings take over the space. A row or
+    column left with no visible children disappears too.
+  * `when: {hours: "06:00-09:30", days: "mon-fri"}` shows a node only then.
+  * When space is short, `auto` children shrink toward their minimum, those
+    with the lowest `priority` first (default 0; ties: the last child first).
+  * Space nobody claims goes to children marked `grow: <weight>`; if none is
+    visible, the last child stretches, so cards always line up at the edges.
+  * `wrap_below: 600` on a columns node stacks its children as rows when the
+    node is narrower than that (like CSS flex-wrap), so a tile can move from
+    side-by-side to stacked when a neighbouring column disappears.
+
+Slots are drawn on a card (see Module.card) unless the node says `card: false`.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import datetime
+from typing import Any, Protocol
 
-from .canvas import Box, Canvas
+from .canvas import Box
 from .theme import GAP
+
+LAYOUT_KEYS = {"module", "rows", "columns", "width", "height", "grow", "priority", "when", "wrap_below",
+               "card", "gap"}
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
 @dataclass
@@ -28,91 +52,202 @@ class Slot:
     module: str
     box: Box
     options: dict[str, Any] = field(default_factory=dict)
+    node: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass
-class Divider:
-    x1: int
-    y1: int
-    x2: int
-    y2: int
-    style: str = "hair"  # hair | heavy | dotted
+class Resolver(Protocol):
+    """What the solver needs to know about module slots (provided by build.py)."""
+
+    def visible(self, node: dict) -> bool: ...
+
+    def measure(self, node: dict, width: int) -> tuple[int, int] | None:
+        """(minimum, preferred) outer height of a module slot at this width; None = no preference."""
 
 
-def _size(spec: Any) -> tuple[int, float]:
-    """Return (fixed_px, fr). Exactly one is non-zero."""
-    if spec is None:
-        return 0, 1.0
-    if isinstance(spec, (int, float)):
-        return int(spec), 0.0
-    s = str(spec).strip()
-    if s.endswith("fr"):
-        return 0, float(s[:-2] or 1)
-    if s.endswith("px"):
-        s = s[:-2]
-    return int(s), 0.0
+# ------------------------------------------------------------------ conditions
+def _minutes(hhmm: str) -> int:
+    h, m = hhmm.strip().split(":")
+    return int(h) * 60 + int(m)
 
 
-def _split(total: int, specs: list[Any], gap: int) -> list[int]:
-    fixed = [_size(s) for s in specs]
-    avail = total - gap * (len(specs) - 1) - sum(f for f, _ in fixed)
-    frs = sum(fr for _, fr in fixed)
-    out, acc = [], 0.0
-    for f, fr in fixed:
-        if fr:
-            share = avail * fr / frs if frs else 0
-            out.append(int(round(acc + share) - round(acc)))
-            acc += share
+def _days(spec: str | list[str]) -> set[int]:
+    items = spec if isinstance(spec, list) else [s for s in str(spec).replace(" ", "").split(",") if s]
+    out: set[int] = set()
+    for it in items:
+        it = it.lower()[:7]
+        if "-" in it:
+            a, b = (DAYS.index(x[:3]) for x in it.split("-"))
+            i = a
+            while True:
+                out.add(i)
+                if i == b:
+                    break
+                i = (i + 1) % 7
         else:
-            out.append(f)
+            out.add(DAYS.index(it[:3]))
     return out
 
 
-def solve(node: dict, box: Box, slots: list[Slot] | None = None, dividers: list[Divider] | None = None,
-          gap: int = GAP) -> tuple[list[Slot], list[Divider]]:
-    slots = [] if slots is None else slots
-    dividers = [] if dividers is None else dividers
-    if "module" in node:
-        opts = {k: v for k, v in node.items() if k not in ("module", "width", "height", "divider")}
-        slots.append(Slot(node["module"], box, opts))
-        return slots, dividers
-    if "rows" in node:
-        kids = node["rows"]
-        sizes = _split(box.h, [k.get("height") for k in kids], gap)
-        y = box.y
-        for i, (kid, h) in enumerate(zip(kids, sizes)):
-            solve(kid, Box(box.x, y, box.w, h), slots, dividers, gap)
-            y += h
-            if i < len(kids) - 1:
-                if kids[i + 1].get("divider", True) and kid.get("divider", True):
-                    dividers.append(Divider(box.x, y + gap // 2, box.r, y + gap // 2, kids[i + 1].get("rule", "hair")))
-                y += gap
-        return slots, dividers
-    if "columns" in node:
-        kids = node["columns"]
-        sizes = _split(box.w, [k.get("width") for k in kids], gap)
-        x = box.x
-        for i, (kid, w) in enumerate(zip(kids, sizes)):
-            solve(kid, Box(x, box.y, w, box.h), slots, dividers, gap)
-            x += w
-            if i < len(kids) - 1:
-                if kids[i + 1].get("divider", True) and kid.get("divider", True):
-                    dividers.append(Divider(x + gap // 2, box.y, x + gap // 2, box.b, kids[i + 1].get("rule", "hair")))
-                x += gap
-        return slots, dividers
-    raise ValueError(f"layout node needs one of module/rows/columns: {node!r}")
+def when_ok(spec: dict | None, now: datetime) -> bool:
+    if not spec:
+        return True
+    if "days" in spec and now.weekday() not in _days(spec["days"]):
+        return False
+    if "hours" in spec:
+        a, b = (_minutes(x) for x in str(spec["hours"]).split("-"))
+        t = now.hour * 60 + now.minute
+        inside = a <= t < b if a <= b else (t >= a or t < b)  # windows may wrap midnight
+        if not inside:
+            return False
+    return True
 
 
-def draw_dividers(c: Canvas, dividers: list[Divider]) -> None:
-    for d in dividers:
-        if d.x1 == d.x2:
-            if d.style == "dotted":
-                for y in range(d.y1, d.y2, 3):
-                    c.draw.point((d.x1, y), fill=0)
+# ------------------------------------------------------------------ sizing
+def _spec(v: Any) -> tuple[str, float]:
+    """('px'|'fr'|'auto', value)."""
+    if v is None:
+        return "fr", 1.0
+    if isinstance(v, (int, float)):
+        return "px", float(v)
+    s = str(v).strip()
+    if s == "auto":
+        return "auto", 0.0
+    if s.endswith("fr"):
+        return "fr", float(s[:-2] or 1)
+    return "px", float(s.removesuffix("px"))
+
+
+def _kids(node: dict) -> list[dict]:
+    return node.get("rows") or node.get("columns") or []
+
+
+class Solver:
+    def __init__(self, resolver: Resolver, now: datetime, gap: int = GAP):
+        self.r, self.now, self.gap = resolver, now, gap
+
+    # visibility --------------------------------------------------------
+    def visible(self, node: dict) -> bool:
+        if not when_ok(node.get("when"), self.now):
+            return False
+        if "module" in node:
+            return self.r.visible(node)
+        return any(self.visible(k) for k in _kids(node))
+
+    def _stacked(self, node: dict, width: int) -> bool:
+        if "rows" in node:
+            return True
+        return "columns" in node and width < node.get("wrap_below", 0)
+
+    # intrinsic heights ---------------------------------------------------
+    def measure(self, node: dict, width: int) -> tuple[int, int]:
+        """(min, preferred) height of any node at this width. Flexible nodes report (0, 0)."""
+        if "module" in node:
+            return self.r.measure(node, width) or (0, 0)
+        kids = [k for k in _kids(node) if self.visible(k)]
+        if not kids:
+            return (0, 0)
+        gap = node.get("gap", self.gap)
+        if self._stacked(node, width):
+            lo = hi = gap * (len(kids) - 1)
+            for k in kids:
+                kind, v = _spec(k.get("height", "auto" if "columns" in node else None))
+                m = (int(v), int(v)) if kind == "px" else self.measure(k, width)
+                lo, hi = lo + m[0], hi + m[1]
+            return (lo, hi)
+        widths = self._alloc(width, kids, "width", gap, [None] * len(kids))
+        ms = [self.measure(k, w) for k, w in zip(kids, widths)]
+        return (max(m[0] for m in ms), max(m[1] for m in ms))
+
+    def _intrinsic(self, node: dict, width: int) -> tuple[int, int] | None:
+        """Like measure(), but None for a module with no size preference (it then flexes)."""
+        if "module" in node:
+            return self.r.measure(node, width)
+        return self.measure(node, width)
+
+    # allocation along one axis ----------------------------------------------
+    def _alloc(self, total: int, kids: list[dict], key: str, gap: int,
+               intrinsic: list[tuple[int, int] | None], stretch: bool = True) -> list[int]:
+        n = len(kids)
+        avail = total - gap * (n - 1)
+        specs = [_spec(k.get(key)) for k in kids]
+        sizes = [0.0] * n
+        mins = [0.0] * n
+        reserve = [0.0] * n  # flexible children still keep their minimum
+        for i, (kind, v) in enumerate(specs):
+            if kind == "px":
+                sizes[i] = mins[i] = v
+            elif kind == "auto" and intrinsic[i] is not None:
+                mins[i], sizes[i] = intrinsic[i]
+            elif intrinsic[i] is not None:
+                reserve[i] = intrinsic[i][0]
+        rest = avail - sum(sizes) - sum(reserve)
+        if rest < 0:  # too much: shrink auto children down to their minimum, lowest priority first
+            order = sorted(range(n), key=lambda i: (float(kids[i].get("priority", 0)), -i))
+            for i in order:
+                if specs[i][0] == "auto" and rest < 0:
+                    cut = min(-rest, sizes[i] - mins[i])
+                    sizes[i] -= cut
+                    rest += cut
+        frs = [(i, v) for i, (kind, v) in enumerate(specs) if kind == "fr" or (kind == "auto" and intrinsic[i] is None)]
+        for i in range(n):
+            sizes[i] += reserve[i]
+        if rest > 0:
+            if frs:
+                weights = [(i, v or 1.0) for i, v in frs]
             else:
-                c.vline(d.x1, d.y1, d.y2, 3 if d.style == "heavy" else 1)
+                weights = [(i, float(k.get("grow", 0))) for i, k in enumerate(kids) if k.get("grow")]
+                if not weights and stretch:
+                    weights = [(n - 1, 1.0)]
+            tot = sum(w for _, w in weights)
+            acc = 0.0
+            for i, w in weights:
+                share = rest * w / tot
+                sizes[i] += round(acc + share) - round(acc)
+                acc += share
+        return [max(0, int(round(s))) for s in sizes]
+
+    # placement ------------------------------------------------------------------
+    def solve(self, node: dict, box: Box) -> list[Slot]:
+        slots: list[Slot] = []
+        if self.visible(node):
+            self._place(node, box, slots)
+        return slots
+
+    def _place(self, node: dict, box: Box, slots: list[Slot]) -> None:
+        if "module" in node:
+            opts = {k: v for k, v in node.items() if k not in LAYOUT_KEYS}
+            slots.append(Slot(node["module"], box, opts, node))
+            return
+        if "rows" not in node and "columns" not in node:
+            raise ValueError(f"layout node needs one of module/rows/columns: {node!r}")
+        kids = [k for k in _kids(node) if self.visible(k)]
+        if not kids:
+            return
+        gap = node.get("gap", self.gap)
+        if self._stacked(node, box.w):
+            key = "height"
+            if "columns" in node:  # wrapped: children size to their content
+                kids = [{**k, "height": k.get("height", "auto")} for k in kids]
+            intrinsic = [None if _spec(k.get(key))[0] == "px" else self._intrinsic(k, box.w) for k in kids]
+            sizes = self._alloc(box.h, kids, key, gap, intrinsic)
+            y = box.y
+            for k, h in zip(kids, sizes):
+                if h > 0:
+                    self._place(k, Box(box.x, y, box.w, h), slots)
+                y += h + gap
         else:
-            if d.style == "dotted":
-                c.dotted_hline(d.x1, d.x2, d.y1)
-            else:
-                c.hline(d.x1, d.x2, d.y1 - (1 if d.style == "heavy" else 0), 3 if d.style == "heavy" else 1)
+            sizes = self._alloc(box.w, kids, "width", gap, [None] * len(kids))
+            x = box.x
+            for k, w in zip(kids, sizes):
+                if w > 0:
+                    self._place(k, Box(x, box.y, w, box.h), slots)
+                x += w + gap
+
+
+def used_modules(node: dict, out: set[str] | None = None) -> set[str]:
+    out = set() if out is None else out
+    if "module" in node:
+        out.add(node["module"])
+    for k in _kids(node):
+        used_modules(k, out)
+    return out

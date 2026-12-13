@@ -1,7 +1,16 @@
-"""Procedural line icons, drawn supersampled so curves stay smooth in 1-bit.
+"""Filled symbols in the spirit of Apple's SF Symbols, drawn procedurally.
 
-Every icon is described in unit coordinates (0..1) and scales to any size,
-so a 24 px forecast glyph and a 72 px hero icon share one consistent style.
+Every symbol is described in unit coordinates (0..1 of its square) and drawn 4x
+supersampled, so curves stay smooth in 1-bit at any size: a 16 px card-header
+icon and a 72 px hero weather icon share one consistent style. Where shapes
+overlap (sun behind a cloud, a bolt under a cloud) a thin white gap separates
+them, as SF Symbols do.
+
+    weather_icon(c, box, wmo_code, is_day)
+    symbol(c, box, "tram" | "calendar" | "house" | "sportscourt" | "newspaper" |
+                   "sunrise" | "sunset" | "drop" | "wind" | "warning" | "clock" |
+                   "moon" | "sun" | "cloud" | "uv")
+    moon_phase(c, box, phase)
 """
 from __future__ import annotations
 
@@ -12,222 +21,308 @@ from PIL import ImageDraw
 
 from .canvas import INK, PAPER, Box, Canvas
 
-Painter = Callable[[ImageDraw.ImageDraw, "Pen"], None]
+Painter = Callable[["Pen"], None]
 
 
 class Pen:
-    """Unit-space drawing helpers bound to a supersampled layer."""
+    """Unit-space drawing helpers bound to a supersampled layer. Widths are in units too."""
 
-    def __init__(self, d: ImageDraw.ImageDraw, size: float, k: int, stroke: float):
-        self.d, self.size, self.k = d, size * k, k
-        self.sw = stroke * k  # stroke width in layer pixels
+    def __init__(self, d: ImageDraw.ImageDraw, size: float, k: int):
+        self.d, self.S, self.k = d, size * k, k
 
     def p(self, x: float, y: float) -> tuple[float, float]:
-        return (x * self.size, y * self.size)
+        return (x * self.S, y * self.S)
 
     def circle(self, cx: float, cy: float, r: float, fill=INK, grow: float = 0.0) -> None:
-        rr = r * self.size + grow
+        rr = (r + grow) * self.S
         x, y = self.p(cx, cy)
         if rr > 0:
             self.d.ellipse((x - rr, y - rr, x + rr, y + rr), fill=fill)
 
-    def ring(self, cx: float, cy: float, r: float) -> None:
-        self.circle(cx, cy, r, INK, grow=self.sw / 2)
-        self.circle(cx, cy, r, PAPER, grow=-self.sw / 2)
-
-    def line(self, x1: float, y1: float, x2: float, y2: float, width: float | None = None, fill=INK) -> None:
-        w = self.sw if width is None else width * self.k
+    def line(self, x1: float, y1: float, x2: float, y2: float, w: float, fill=INK) -> None:
         a, b = self.p(x1, y1), self.p(x2, y2)
-        self.d.line((a, b), fill=fill, width=max(1, round(w)))
-        r = w / 2  # round caps
+        ww = w * self.S
+        self.d.line((a, b), fill=fill, width=max(1, round(ww)))
+        r = ww / 2  # round caps
         for (x, y) in (a, b):
             self.d.ellipse((x - r, y - r, x + r, y + r), fill=fill)
 
-    def rrect(self, x1: float, y1: float, x2: float, y2: float, radius: float, fill=INK, grow: float = 0.0) -> None:
-        a, b = self.p(x1, y1), self.p(x2, y2)
-        self.d.rounded_rectangle((a[0] - grow, a[1] - grow, b[0] + grow, b[1] + grow),
-                                 radius=max(0, radius * self.size + grow), fill=fill)
+    def polyline(self, pts: list[tuple[float, float]], w: float, fill=INK) -> None:
+        for a, b in zip(pts, pts[1:]):
+            self.line(*a, *b, w, fill)
 
-    def poly(self, pts: list[tuple[float, float]], fill=INK) -> None:
+    def rrect(self, x1: float, y1: float, x2: float, y2: float, r: float, fill=INK, grow: float = 0.0) -> None:
+        g = grow * self.S
+        a, b = self.p(x1, y1), self.p(x2, y2)
+        self.d.rounded_rectangle((a[0] - g, a[1] - g, b[0] + g, b[1] + g), radius=max(0, r * self.S + g),
+                                 fill=fill)
+
+    def poly(self, pts: list[tuple[float, float]], fill=INK, grow: float = 0.0) -> None:
+        if grow > 0:  # outset by stroking every edge with round joins
+            self.polyline(pts + pts[:1], 2 * grow, fill)
         self.d.polygon([self.p(x, y) for x, y in pts], fill=fill)
 
-
-# --------------------------------------------------------------------- shapes
-def _cloud(pen: Pen, dx: float = 0.0, dy: float = 0.0, s: float = 1.0, filled: bool = False) -> None:
-    """An outlined cloud with an opaque white interior (so it can overlap a sun)."""
-    def shapes(fill, grow):
-        pen.circle(dx + 0.36 * s + (1 - s) * 0.5, dy + 0.56 * s + (1 - s) * 0.5, 0.15 * s, fill, grow)
-        pen.circle(dx + 0.54 * s + (1 - s) * 0.5, dy + 0.45 * s + (1 - s) * 0.5, 0.21 * s, fill, grow)
-        pen.circle(dx + 0.71 * s + (1 - s) * 0.5, dy + 0.58 * s + (1 - s) * 0.5, 0.13 * s, fill, grow)
-        pen.rrect(dx + 0.21 * s + (1 - s) * 0.5, dy + 0.55 * s + (1 - s) * 0.5,
-                  dx + 0.84 * s + (1 - s) * 0.5, dy + 0.71 * s + (1 - s) * 0.5, 0.08 * s, fill, grow)
-    shapes(INK, pen.sw / 2)
-    if not filled:
-        shapes(PAPER, -pen.sw / 2)
+    def arc(self, cx: float, cy: float, r: float, start: float, end: float, w: float, fill=INK) -> None:
+        x, y = self.p(cx, cy)
+        rr = r * self.S
+        self.d.arc((x - rr, y - rr, x + rr, y + rr), start, end, fill=fill, width=max(1, round(w * self.S)))
 
 
-def _sun(pen: Pen, cx: float = 0.5, cy: float = 0.5, r: float = 0.19, rays: bool = True) -> None:
-    if rays:
-        for i in range(8):
-            a = math.pi / 4 * i
-            pen.line(cx + math.cos(a) * (r + 0.09), cy + math.sin(a) * (r + 0.09),
-                     cx + math.cos(a) * (r + 0.19), cy + math.sin(a) * (r + 0.19))
-    pen.ring(cx, cy, r)
+# ----------------------------------------------------------------- weather parts
+_CLOUD = [(0.30, 0.62, 0.16), (0.49, 0.45, 0.23), (0.68, 0.60, 0.18)]
 
 
-def _moon(pen: Pen, cx: float = 0.5, cy: float = 0.5, r: float = 0.24) -> None:
-    pen.circle(cx, cy, r, INK)
-    pen.circle(cx + r * 0.55, cy - r * 0.35, r * 0.86, PAPER)
+def cloud(pen: Pen, cx: float = 0.5, cy: float = 0.5, s: float = 1.0, fill=INK, grow: float = 0.0) -> None:
+    """cloud.fill: three lobes on a flat base. Spans x .14-.86, y .22-.78 at s=1."""
+    t = lambda x, y: (cx + (x - 0.5) * s, cy + (y - 0.5) * s)
+    for x, y, r in _CLOUD:
+        pen.circle(*t(x, y), r * s, fill, grow)
+    pen.rrect(*t(0.30, 0.55), *t(0.68, 0.78), 0, fill, grow)
 
 
-def _rain(pen: Pen, n: int = 3, heavy: bool = False) -> None:
-    xs = [0.38, 0.53, 0.68][:n] if n <= 3 else [0.33, 0.45, 0.57, 0.69]
+def cut_cloud(pen: Pen, cx: float, cy: float, s: float, gap: float = 0.05) -> None:
+    """A cloud in front of something, separated from it by a white gap."""
+    cloud(pen, cx, cy, s, PAPER, gap)
+    cloud(pen, cx, cy, s)
+
+
+def sun(pen: Pen, cx: float = 0.5, cy: float = 0.5, r: float = 0.19, w: float = 0.075) -> None:
+    pen.circle(cx, cy, r)
+    for i in range(8):
+        a = math.pi / 4 * i
+        r1, r2 = r + 0.085 * (r / 0.19) + 0.01, r + 0.2 * (r / 0.19)
+        pen.line(cx + math.cos(a) * r1, cy + math.sin(a) * r1, cx + math.cos(a) * r2, cy + math.sin(a) * r2, w)
+
+
+def moon(pen: Pen, cx: float = 0.5, cy: float = 0.5, r: float = 0.33) -> None:
+    pen.circle(cx, cy, r)
+    pen.circle(cx + r * 0.45, cy - r * 0.32, r * 0.80, PAPER)
+
+
+def _drops(pen: Pen, heavy: bool = False) -> None:
+    xs = [0.30, 0.44, 0.58, 0.72] if heavy else [0.36, 0.52, 0.68]
     for x in xs:
-        pen.line(x, 0.80, x - 0.05, 0.93 if heavy else 0.90)
+        pen.line(x, 0.70, x - 0.06, 0.92 if heavy else 0.88, 0.07)
 
 
 def _drizzle(pen: Pen) -> None:
-    for x, y in [(0.38, 0.84), (0.53, 0.88), (0.68, 0.84)]:
-        pen.circle(x, y, 0.028)
+    for x, y in [(0.36, 0.72), (0.52, 0.76), (0.68, 0.72), (0.44, 0.89), (0.60, 0.89)]:
+        pen.circle(x, y, 0.04)
+
+
+def _flake(pen: Pen, x: float, y: float, r: float = 0.065) -> None:
+    for a in (90, 30, 150):
+        t = math.radians(a)
+        pen.line(x - math.cos(t) * r, y - math.sin(t) * r, x + math.cos(t) * r, y + math.sin(t) * r, 0.042)
 
 
 def _snow(pen: Pen) -> None:
-    for x, y in [(0.36, 0.86), (0.52, 0.9), (0.68, 0.86)]:
-        r = 0.055
-        for a in (0, 60, 120):
-            t = math.radians(a)
-            pen.line(x - math.cos(t) * r, y - math.sin(t) * r, x + math.cos(t) * r, y + math.sin(t) * r,
-                     width=max(1.0, pen.sw / pen.k * 0.7))
+    for x, y in [(0.34, 0.75), (0.66, 0.75), (0.50, 0.89)]:
+        _flake(pen, x, y)
+
+
+def _sleet(pen: Pen) -> None:
+    for x in (0.38, 0.64):
+        pen.line(x, 0.70, x - 0.05, 0.86, 0.07)
+    _flake(pen, 0.52, 0.89, 0.055)
 
 
 def _bolt(pen: Pen) -> None:
-    pen.poly([(0.55, 0.66), (0.42, 0.84), (0.51, 0.84), (0.45, 0.98), (0.62, 0.77), (0.53, 0.77), (0.60, 0.66)])
+    pts = [(0.55, 0.50), (0.40, 0.74), (0.50, 0.74), (0.44, 0.96), (0.65, 0.66), (0.54, 0.66), (0.61, 0.50)]
+    pen.poly(pts, PAPER, grow=0.045)
+    pen.poly(pts)
 
 
 def _fog(pen: Pen) -> None:
-    for y, x1, x2 in [(0.80, 0.24, 0.76), (0.90, 0.32, 0.84)]:
-        pen.line(x1, y, x2, y)
+    pen.line(0.20, 0.73, 0.74, 0.73, 0.07)
+    pen.line(0.30, 0.87, 0.84, 0.87, 0.07)
 
 
-# -------------------------------------------------------------- WMO mapping
+def _precip(extra: Painter, front: bool = False) -> Painter:
+    def paint(pen: Pen):
+        if front:          # the bolt overlaps the cloud, so draw the cloud first
+            cloud(pen, 0.5, 0.36, 0.82)
+            extra(pen)
+        else:
+            extra(pen)
+            cloud(pen, 0.5, 0.36, 0.82)
+    return paint
+
+
 def _painter_for(code: int, is_day: bool) -> Painter:
     def clear(pen: Pen):
-        (_sun if is_day else _moon)(pen)
+        sun(pen) if is_day else moon(pen)
 
     def partly(pen: Pen):
         if is_day:
-            _sun(pen, 0.36, 0.36, 0.13)
+            sun(pen, 0.35, 0.35, 0.14, 0.06)
         else:
-            _moon(pen, 0.36, 0.34, 0.17)
-        _cloud(pen, 0.06, 0.08, 0.9)
+            moon(pen, 0.37, 0.37, 0.22)
+        cut_cloud(pen, 0.57, 0.60, 0.74)
 
-    def cloudy(pen: Pen):
-        _cloud(pen, 0.0, 0.04)
-
-    def with_precip(extra: Callable[[Pen], None], sun_peek: bool = False):
-        def paint(pen: Pen):
-            if sun_peek:
-                if is_day:
-                    _sun(pen, 0.33, 0.26, 0.11)
-                else:
-                    _moon(pen, 0.33, 0.25, 0.14)
-            _cloud(pen, 0.0, -0.08 if not sun_peek else -0.04)
-            extra(pen)
-        return paint
-
-    if code == 0:
+    if code in (0, 1):
         return clear
-    if code == 1:
-        return partly if False else (lambda pen: (_sun(pen, 0.5, 0.5, 0.17) if is_day else _moon(pen)))
     if code == 2:
         return partly
     if code == 3:
-        return cloudy
+        return lambda pen: cloud(pen)
     if code in (45, 48):
-        return with_precip(_fog)
+        return _precip(_fog)
     if code in (51, 53, 55):
-        return with_precip(_drizzle)
+        return _precip(_drizzle)
     if code in (56, 57, 66, 67):
-        return with_precip(lambda pen: (_rain(pen, 2), _snow_dot(pen)))
-    if code in (61, 63):
-        return with_precip(_rain)
-    if code == 65:
-        return with_precip(lambda pen: _rain(pen, 4, True))
-    if code in (80, 81, 82):
-        return with_precip(_rain, sun_peek=True)
-    if code in (71, 73, 75, 77):
-        return with_precip(_snow)
-    if code in (85, 86):
-        return with_precip(_snow, sun_peek=True)
+        return _precip(_sleet)
+    if code in (61, 63, 80, 81):
+        return _precip(_drops)
+    if code in (65, 82):
+        return _precip(lambda pen: _drops(pen, heavy=True))
+    if code in (71, 73, 75, 77, 85, 86):
+        return _precip(_snow)
     if code in (95, 96, 99):
-        return with_precip(_bolt)
-    return cloudy
+        return _precip(_bolt, front=True)
+    return lambda pen: cloud(pen)
 
 
-def _snow_dot(pen: Pen) -> None:
-    pen.circle(0.70, 0.88, 0.035)
+# --------------------------------------------------------------------- symbols
+def _house(pen: Pen):
+    pen.poly([(0.5, 0.08), (0.06, 0.48), (0.94, 0.48)], grow=0.02)
+    pen.rrect(0.18, 0.42, 0.82, 0.90, 0.05)
+    pen.rrect(0.42, 0.60, 0.58, 0.90, 0.03, PAPER)
 
 
-def weather_icon(c: Canvas, box: Box, code: int, is_day: bool = True, stroke: float | None = None) -> None:
+def _tram(pen: Pen):
+    pen.rrect(0.22, 0.06, 0.78, 0.74, 0.13)
+    pen.rrect(0.30, 0.16, 0.70, 0.40, 0.04, PAPER)
+    pen.circle(0.36, 0.59, 0.05, PAPER)
+    pen.circle(0.64, 0.59, 0.05, PAPER)
+    pen.line(0.36, 0.80, 0.27, 0.94, 0.075)
+    pen.line(0.64, 0.80, 0.73, 0.94, 0.075)
+
+
+def _calendar(pen: Pen):
+    pen.rrect(0.08, 0.14, 0.92, 0.90, 0.14)
+    pen.rrect(0.17, 0.37, 0.83, 0.81, 0.05, PAPER)
+    for x in (0.32, 0.50, 0.68):
+        for y in (0.50, 0.68):
+            pen.circle(x, y, 0.05)
+
+
+def _ball(pen: Pen):  # basketball.fill
+    pen.circle(0.5, 0.5, 0.44)
+    pen.line(0.5, 0.08, 0.5, 0.92, 0.055, PAPER)
+    pen.line(0.08, 0.5, 0.92, 0.5, 0.055, PAPER)
+    pen.arc(-0.02, 0.5, 0.36, -60, 60, 0.055, PAPER)
+    pen.arc(1.02, 0.5, 0.36, 120, 240, 0.055, PAPER)
+
+
+def _newspaper(pen: Pen):
+    pen.rrect(0.08, 0.14, 0.92, 0.86, 0.11)
+    pen.rrect(0.19, 0.26, 0.46, 0.50, 0.03, PAPER)
+    for y in (0.31, 0.45):
+        pen.line(0.56, y, 0.80, y, 0.06, PAPER)
+    for y in (0.62, 0.74):
+        pen.line(0.20, y, 0.80, y, 0.06, PAPER)
+
+
+def _horizon(pen: Pen, up: bool):
+    cx, cy, r = 0.5, 0.62, 0.21
+    x, y = pen.p(cx, cy)
+    rr = r * pen.S
+    pen.d.pieslice((x - rr, y - rr, x + rr, y + rr), 180, 360, fill=INK)
+    for ang in (195, 235, 270, 305, 345):
+        t = math.radians(ang)
+        pen.line(cx + math.cos(t) * 0.29, cy + math.sin(t) * 0.29, cx + math.cos(t) * 0.40,
+                 cy + math.sin(t) * 0.40, 0.065)
+    pen.line(0.06, 0.70, 0.94, 0.70, 0.075)
+    if up:
+        pen.polyline([(0.37, 0.95), (0.5, 0.83), (0.63, 0.95)], 0.07)
+    else:
+        pen.polyline([(0.37, 0.83), (0.5, 0.95), (0.63, 0.83)], 0.07)
+
+
+def _drop(pen: Pen):
+    pen.poly([(0.5, 0.06), (0.25, 0.56), (0.75, 0.56)])
+    pen.circle(0.5, 0.63, 0.25)
+
+
+def _wind(pen: Pen):
+    pen.line(0.08, 0.36, 0.64, 0.36, 0.075)
+    pen.arc(0.64, 0.25, 0.11, 200, 90, 0.075)
+    pen.line(0.08, 0.56, 0.84, 0.56, 0.075)
+    pen.line(0.08, 0.76, 0.54, 0.76, 0.075)
+    pen.arc(0.54, 0.87, 0.11, 270, 160, 0.075)
+
+
+def _warning(pen: Pen):
+    pen.poly([(0.5, 0.12), (0.09, 0.86), (0.91, 0.86)], grow=0.06)
+    pen.rrect(0.455, 0.36, 0.545, 0.64, 0.045, PAPER)
+    pen.circle(0.5, 0.75, 0.05, PAPER)
+
+
+def _clock(pen: Pen):
+    pen.circle(0.5, 0.5, 0.42)
+    pen.line(0.5, 0.5, 0.5, 0.24, 0.075, PAPER)
+    pen.line(0.5, 0.5, 0.68, 0.60, 0.075, PAPER)
+
+
+SYMBOLS: dict[str, Painter] = {
+    "house": _house,
+    "tram": _tram,
+    "calendar": _calendar,
+    "sportscourt": _ball,
+    "basketball": _ball,
+    "newspaper": _newspaper,
+    "sunrise": lambda pen: _horizon(pen, True),
+    "sunset": lambda pen: _horizon(pen, False),
+    "drop": _drop,
+    "wind": _wind,
+    "warning": _warning,
+    "clock": _clock,
+    "moon": lambda pen: moon(pen),
+    "sun": lambda pen: sun(pen),
+    "uv": lambda pen: sun(pen),
+    "cloud": lambda pen: cloud(pen),
+}
+
+
+def _square(box: Box) -> tuple[Box, int]:
     size = min(box.w, box.h)
-    stroke = stroke if stroke is not None else max(2.0, size / 15)
+    return Box(box.x + (box.w - size) // 2, box.y + (box.h - size) // 2, size, size), size
+
+
+def weather_icon(c: Canvas, box: Box, code: int, is_day: bool = True) -> None:
     painter = _painter_for(int(code), is_day)
-    sq = Box(box.x + (box.w - size) // 2, box.y + (box.h - size) // 2, size, size)
-    c.supersample(sq, lambda d, k: painter(Pen(d, size, k, stroke)))
+    sq, size = _square(box)
+    c.supersample(sq, lambda d, k: painter(Pen(d, size, k)))
 
 
-def glyph(c: Canvas, box: Box, name: str, stroke: float | None = None) -> None:
-    """Small utility glyphs: sunrise, sunset, drop, wind, home, train."""
-    size = min(box.w, box.h)
-    stroke = stroke if stroke is not None else max(1.4, size / 12)
+def symbol(c: Canvas, box: Box, name: str, fill: int = 0) -> None:
+    """Draw a symbol in black, or in white (fill=255) on a dark surface."""
+    painter = SYMBOLS[name]
+    sq, size = _square(box)
+    if fill == 0:
+        c.supersample(sq, lambda d, k: painter(Pen(d, size, k)))
+        return
+    tmp = Canvas(size, size)
+    tmp.supersample(Box(0, 0, size, size), lambda d, k: painter(Pen(d, size, k)))
+    mask = tmp.image.point(lambda v: 255 if v < 128 else 0)
+    c.image.paste(fill, (sq.x, sq.y, sq.r, sq.b), mask)
 
-    def sunrise(pen: Pen, up: bool):
-        # half sun on the horizon, three rays, and a chevron showing direction
-        hy = 0.70
-        pen.d.pieslice((*pen.p(0.5 - 0.26, hy - 0.26), *pen.p(0.5 + 0.26, hy + 0.26)), 180, 360, fill=INK)
-        for ang in (200, 270, 340):
-            t = math.radians(ang)
-            pen.line(0.5 + math.cos(t) * 0.36, hy + math.sin(t) * 0.36, 0.5 + math.cos(t) * 0.48,
-                     hy + math.sin(t) * 0.48)
-        pen.line(0.04, hy, 0.96, hy)
-        if up:
-            pen.line(0.36, 0.95, 0.5, 0.83); pen.line(0.5, 0.83, 0.64, 0.95)
-        else:
-            pen.line(0.36, 0.83, 0.5, 0.95); pen.line(0.5, 0.95, 0.64, 0.83)
 
-    def drop(pen: Pen):
-        pen.poly([(0.5, 0.08), (0.24, 0.55), (0.76, 0.55)])
-        pen.circle(0.5, 0.62, 0.26)
-
-    def home(pen: Pen):
-        pen.poly([(0.5, 0.1), (0.08, 0.48), (0.92, 0.48)])
-        pen.rrect(0.2, 0.46, 0.8, 0.92, 0.02)
-        pen.rrect(0.42, 0.62, 0.58, 0.92, 0.0, PAPER)
-
-    painters = {
-        "sunrise": lambda pen: sunrise(pen, True),
-        "sunset": lambda pen: sunrise(pen, False),
-        "drop": drop,
-        "home": home,
-    }
-    p = painters[name]
-    sq = Box(box.x + (box.w - size) // 2, box.y + (box.h - size) // 2, size, size)
-    c.supersample(sq, lambda d, k: p(Pen(d, size, k, stroke)))
+glyph = symbol  # backwards compatible name
 
 
 def moon_phase(c: Canvas, box: Box, phase: float) -> None:
     """phase: 0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter."""
-    size = min(box.w, box.h)
-    sq = Box(box.x + (box.w - size) // 2, box.y + (box.h - size) // 2, size, size)
+    sq, size = _square(box)
 
     def paint(d: ImageDraw.ImageDraw, k: int):
         r = size * k / 2 - k
         cx = cy = size * k / 2
         d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=INK)
-        # lit portion drawn in PAPER, using the terminator ellipse
-        # lit side: right while waxing, left while waning; the terminator is an ellipse
-        # whose half-width is |cos(2*pi*phase)| of the radius.
-        inner = r - 1.6 * k
+        # the lit part in PAPER: a half disc plus/minus the terminator ellipse,
+        # whose half-width is |cos(2*pi*phase)| of the radius
+        inner = r - 1.8 * k
         if 0.02 < phase < 0.98:
             start, end = (-90, 90) if phase < 0.5 else (90, 270)
             d.pieslice((cx - inner, cy - inner, cx + inner, cy + inner), start, end, fill=PAPER)

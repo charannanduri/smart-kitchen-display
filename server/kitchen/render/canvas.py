@@ -11,7 +11,7 @@ from typing import Callable, Iterable
 
 from PIL import Image, ImageChops, ImageDraw
 
-from .theme import BLACK, WHITE, Style, style
+from .theme import BLACK, CARD_RADIUS, CARD_STROKE, WHITE, Style, style
 
 ELLIPSIS = "…"
 INK = (0, 255)       # opaque black, for supersampled painters
@@ -212,24 +212,39 @@ class Canvas:
                 if row[xx % 4] < thresh:
                     px[xx, yy] = BLACK
 
-    def badge(self, x: int, baseline: int, s: str, st: str | Style = "badge", *, pad_x: int = 5,
-              pad_y: int = 3, radius: int = 3, anchor: str = "l", invert: bool = True) -> Box:
-        """A small filled pill with knocked-out text, vertically centred on the cap height."""
+    def card(self, box: Box, *, fill: int = WHITE, outline: int | None = BLACK, radius: int = CARD_RADIUS,
+             stroke: int = CARD_STROKE) -> None:
+        """The basic surface: a rounded rectangle, like a tile in Apple's Home app."""
+        self.rounded(box, radius, fill=fill, outline=outline, width=stroke)
+
+    def capsule(self, box: Box, *, fill: int | None = BLACK, outline: int | None = None, width: int = 2) -> None:
+        self.rounded(box, box.h // 2, fill=fill, outline=outline, width=width)
+
+    def badge(self, x: int, baseline: int, s: str, st: str | Style = "caption", *, pad_x: int = 7,
+              pad_y: int = 4, radius: int | None = None, anchor: str = "l", invert: bool = True,
+              min_w: int = 0) -> Box:
+        """A capsule with knocked-out text, vertically centred on the cap height.
+
+        Returns the capsule's box. `min_w` gives a run of badges one width, text centred.
+        """
         st = style(st)
-        w = self.measure(s, st) + 2 * pad_x
+        tw = self.measure(s, st)
+        w = max(min_w, tw + 2 * pad_x)
         cap = self.cap_height(st)
         h = cap + 2 * pad_y + 1
+        radius = h // 2 if radius is None else radius
         if anchor == "r":
             x -= w
         elif anchor == "m":
             x -= w // 2
         box = Box(int(x), baseline - cap - pad_y, w, h)
+        tx = box.x + (w - tw) // 2
         if invert:
             self.rounded(box, radius, fill=BLACK)
-            self.text(box.x + pad_x, baseline, s, st, fill=WHITE)
+            self.text(tx, baseline, s, st, fill=WHITE)
         else:
-            self.rounded(box, radius, fill=WHITE, outline=BLACK, width=1)
-            self.text(box.x + pad_x, baseline, s, st, fill=BLACK)
+            self.rounded(box, radius, fill=WHITE, outline=BLACK, width=2)
+            self.text(tx, baseline, s, st, fill=BLACK)
         return box
 
     # ------------------------------------------------------------- compositing

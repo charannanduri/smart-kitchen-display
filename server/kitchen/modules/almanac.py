@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from datetime import date, datetime, timedelta, timezone
 
+from kitchen.module import hm
 from kitchen import Box, Canvas, Module, register
 from kitchen.render import icons
 
@@ -64,10 +65,13 @@ class Countdown(Module.Options):
 class Almanac(Module):
     """Moon phase, daylight, and countdowns to holidays and your own dates. No network needed."""
 
+    icon = "moon"
+
     class Options(Module.Options):
         countdowns: list[Countdown] = []
         holidays: bool = True
         show: int = 3
+        within_days: int = 45                 # only count down to dates this close
         title: str = "Almanac"
 
     async def fetch(self, ctx):
@@ -96,35 +100,36 @@ class Almanac(Module):
         inner = self.header(c, box, self.options.title)
         now, loc = ctx.now, ctx.app.location
         phase, name, to_full = moon(now)
-        y = inner.y
-        icons.moon_phase(c, Box(inner.x, y + 2, 38, 38), phase)
-        c.text(inner.x + 50, y + 16, name, "body_strong")
+        y = inner.y - 2
+        icons.moon_phase(c, Box(inner.x, y + 1, 34, 34), phase)
+        c.text(inner.x + 46, y + 14, name, "callout_strong", max_width=inner.r - inner.x - 46)
         full = "Full moon tonight" if to_full < 1 else f"Full moon in {round(to_full)} days"
-        c.text(inner.x + 50, y + 36, full, "small")
-        y += 54
+        c.text(inner.x + 46, y + 33, full, "subhead", max_width=inner.r - inner.x - 46)
+        y += 48
         rise, sset = sun_times(now.date(), loc.latitude, loc.longitude, ctx.tz)
         if rise and sset:
             r2, s2 = sun_times(now.date() - timedelta(days=1), loc.latitude, loc.longitude, ctx.tz)
             length = sset - rise
             delta = round(((sset - rise) - (s2 - r2)).total_seconds() / 60) if r2 and s2 else 0
-            hm = lambda d: f"{d.hour % 12 or 12}:{d.minute:02d}"
-            icons.glyph(c, Box(inner.x + 4, y - 4, 26, 26), "sunrise")
-            c.text(inner.x + 50, y + 14, f"{hm(rise)} – {hm(sset)}", "body_strong")
+            icons.symbol(c, Box(inner.x + 2, y + 2, 30, 30), "sunrise")
+            tw = inner.r - inner.x - 46
+            c.text(inner.x + 46, y + 14, f"{hm(rise)} – {hm(sset)}", "callout_strong", max_width=tw)
             h, m = divmod(int(length.total_seconds() // 60), 60)
             sign = "+" if delta > 0 else "−" if delta < 0 else "±"
-            c.text(inner.x + 50, y + 34, f"{h}h {m:02d}m of daylight ({sign}{abs(delta)}m)", "small")
-            y += 52
+            long = f"{h}h {m:02d}m of daylight, {sign}{abs(delta)}m"
+            c.text(inner.x + 46, y + 33, long if c.measure(long, "subhead") <= tw else f"{h}h {m:02d}m of daylight",
+                   "subhead", max_width=tw)
+            y += 48
+        coming = [(d, n) for d, n in self._upcoming(now.date()) if d <= self.options.within_days]
+        if not coming:
+            return
         c.hline(inner.x, inner.r, y, 1)
-        y += 8
-        for days, n in self._upcoming(now.date())[: self.options.show]:
-            if y + 36 > inner.b + 8:
+        y += 4
+        for days, n in coming[: self.options.show]:
+            if y + 24 > inner.b + 6:
                 break
-            if days == 0:
-                w = c.text(inner.x, y + 30, "Today", "title")
-                c.text(inner.x + w + 10, y + 30, n, "body_strong", max_width=inner.r - inner.x - w - 10)
-            else:
-                # big serif number; the name over a small "days" caption beside it
-                c.text(inner.x + 44, y + 32, str(days), "headline", anchor="rs")
-                c.text(inner.x + 54, y + 15, n, "body_strong", max_width=inner.r - inner.x - 54)
-                c.text(inner.x + 54, y + 32, "day away" if days == 1 else "days away", "small")
-            y += 40
+            bl = y + 18
+            when = "Today" if days == 0 else "Tomorrow" if days == 1 else f"{days} days"
+            ww = c.text(inner.r, bl, when, "subhead", anchor="rs")
+            c.text(inner.x, bl, n, "callout_strong", max_width=inner.r - inner.x - ww - 10)
+            y += 25
