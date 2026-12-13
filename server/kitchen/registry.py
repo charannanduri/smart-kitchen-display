@@ -17,7 +17,9 @@ T = TypeVar("T", bound=type[Module])
 def register(name: str) -> Callable[[T], T]:
     """Class decorator: make a Module available as `type: <name>` in config.yaml."""
     def deco(cls: T) -> T:
-        if name in REGISTRY and REGISTRY[name] is not cls:
+        prev = REGISTRY.get(name)
+        same = prev is not None and (prev.__module__, prev.__qualname__) == (cls.__module__, cls.__qualname__)
+        if prev is not None and not same:
             raise ValueError(f"module type {name!r} registered twice ({REGISTRY[name].__module__}, {cls.__module__})")
         cls.type_name = name
         REGISTRY[name] = cls
@@ -40,6 +42,8 @@ def load_plugins(directory: Path) -> list[str]:
         if path.name.startswith(("_", ".")):
             continue
         name = f"kitchen_plugin_{path.stem}"
+        if name in sys.modules:  # already loaded in this process
+            continue
         spec = importlib.util.spec_from_file_location(name, path)
         if spec and spec.loader:
             mod = importlib.util.module_from_spec(spec)
