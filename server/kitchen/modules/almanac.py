@@ -117,12 +117,14 @@ class Almanac(Module):
         c.hline(inner.x, inner.r, y, 1)
         y += 8
         for days, n in self._upcoming(now.date())[: self.options.show]:
-            if y + 34 > inner.b + 8:
+            if y + 36 > inner.b + 8:
                 break
-            num = "Today" if days == 0 else str(days)
-            w = c.text(inner.x + 44, y + 30, num, "title" if days else "title", anchor="rs")
-            unit = "" if days == 0 else ("day" if days == 1 else "days")
-            if unit:
-                c.text(inner.x + 50, y + 30, unit, "small")
-            c.text(inner.x + 92, y + 30, n, "body_strong", max_width=inner.r - inner.x - 92)
-            y += 32
+            if days == 0:
+                w = c.text(inner.x, y + 30, "Today", "title")
+                c.text(inner.x + w + 10, y + 30, n, "body_strong", max_width=inner.r - inner.x - w - 10)
+            else:
+                # big serif number; the name over a small "days" caption beside it
+                c.text(inner.x + 44, y + 32, str(days), "headline", anchor="rs")
+                c.text(inner.x + 54, y + 15, n, "body_strong", max_width=inner.r - inner.x - 54)
+                c.text(inner.x + 54, y + 32, "day away" if days == 1 else "days away", "small")
+            y += 40
