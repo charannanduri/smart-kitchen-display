@@ -112,11 +112,20 @@ class News(Module):
         for it in items:
             f = Canvas(box.w, box.h)
             bl = box.h // 2 + c.cap_height("body_strong") // 2
-            label = "Breaking" if it["breaking"] else "Latest"
-            b = f.badge(0, bl, label, "badge", pad_x=6, pad_y=4)
             meta = f"{it['source']}  ·  {self._when(it, ctx)}".strip(" ·")
-            mw = f.text(box.w, bl, meta, "small", anchor="rs")
-            f.text(b.r + 12, bl, it["title"], "body_strong", max_width=box.w - b.w - mw - 30)
+            if it["breaking"]:
+                # Breaking news inverts the whole bar so it reads from across the room.
+                f.rect(Box(0, 0, box.w, box.h), fill=BLACK)
+                cap = f.cap_height("badge")
+                b = Box(8, bl - cap - 4, f.measure("Breaking", "badge") + 12, cap + 9)
+                f.rounded(b, 3, fill=WHITE)
+                f.text(b.x + 6, bl, "Breaking", "badge", fill=BLACK)
+                mw = f.text(box.w - 8, bl, meta, "small", anchor="rs", fill=WHITE)
+                f.text(b.r + 12, bl, it["title"], "body_strong", max_width=box.w - b.r - mw - 30, fill=WHITE)
+            else:
+                b = f.badge(0, bl, "Latest", "badge", pad_x=6, pad_y=4)
+                mw = f.text(box.w, bl, meta, "small", anchor="rs")
+                f.text(b.r + 12, bl, it["title"], "body_strong", max_width=box.w - b.w - mw - 30)
             frames.append(f.to_1bit())
         if frames:
             c.image.paste(frames[0].convert("L"), (box.x, box.y))

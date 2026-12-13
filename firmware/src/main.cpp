@@ -359,10 +359,14 @@ void setup() {
     systemScreen("Almost there", "This display has no key yet.", "Run tools/provision.py and flash again.");
   }
   bool cached = keyOk && loadCached();
+  bool drawn = false;
   if (cached) {
     if (page < 0) page = payload->pages.size() - 1;
     applySettings();
-    if (net::timeValid()) showPage(true);
+    if (net::timeValid()) {
+      showPage(true);  // last build, straight from flash, before Wi-Fi is even up
+      drawn = true;
+    }
   } else if (!fromSleep) {
     systemScreen("Kitchen Display", "Connecting to Wi-Fi...");
   }
@@ -379,7 +383,7 @@ void setup() {
   }
   readSensors(true);
   bool updated = checkForUpdate(false);
-  if (!updated && payload) showPage(true);
+  if (!updated && payload) showPage(!drawn);  // already on screen: just bring the live parts up to date
   if (!payload) {
     String host = String(FRAME_URL);
     host.replace("https://", "");
