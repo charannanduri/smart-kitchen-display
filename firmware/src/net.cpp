@@ -59,14 +59,15 @@ uint32_t lastReconnect = 0;
 namespace net {
 
 bool connect(uint32_t timeoutMs) {
+  if (connected()) return true;  // e.g. the setup portal just connected us
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("kitchen-display");
   WiFi.setAutoReconnect(true);
   if (strlen(WIFI_SSID) > 0) WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   else WiFi.begin();  // credentials saved by the setup portal
   uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(200);
-  if (WiFi.status() == WL_CONNECTED) {
+  while (!connected() && millis() - t0 < timeoutMs) delay(200);  // wait for an IP, not just the link
+  if (connected()) {
     Serial.printf("[wifi] connected to %s, ip %s, rssi %d\n", WiFi.SSID().c_str(),
                   WiFi.localIP().toString().c_str(), WiFi.RSSI());
     return true;
@@ -85,7 +86,7 @@ bool runSetupPortal(uint32_t timeoutSeconds) {
   return ok;
 }
 
-bool connected() { return WiFi.status() == WL_CONNECTED; }
+bool connected() { return WiFi.status() == WL_CONNECTED && (uint32_t)WiFi.localIP() != 0; }
 
 bool hasSavedCredentials() {
   if (strlen(WIFI_SSID) > 0) return true;

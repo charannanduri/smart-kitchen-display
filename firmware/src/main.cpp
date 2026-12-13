@@ -273,12 +273,20 @@ static bool checkForUpdate(bool force) {
   return true;
 }
 
+// Network time first, so the first dashboard draw already shows the right time.
+static void syncClock() {
+  net::syncTime(payload && payload->settings.tz.length() ? payload->settings.tz.c_str() : DEFAULT_TZ);
+  for (int i = 0; i < 50 && !net::timeValid(); i++) delay(200);
+  Serial.printf("[time] %s\n", net::timeValid() ? "synced" : "not synced");
+}
+
 static void enterSetupPortal() {
   systemScreen("Wi-Fi setup", String("On your phone, join the Wi-Fi network"), String("\"") + SETUP_AP_NAME + "\"",
                "then pick your home network and enter its password.");
   net::runSetupPortal(600);
   if (net::connect(20000)) {
     systemScreen("Connected", "Fetching your dashboard...");
+    syncClock();
     if (!checkForUpdate(true) && payload) showPage(true);
   } else if (payload) {
     showPage(true);
@@ -375,12 +383,10 @@ void setup() {
   if (!online && !net::hasSavedCredentials()) {  // first boot: no Wi-Fi configured yet
     enterSetupPortal();
     online = net::connected();
+    drawn = drawn || payload != nullptr;  // the portal already fetched and drew it
   }
-  if (online) {
-    net::syncTime(payload && payload->settings.tz.length() ? payload->settings.tz.c_str() : DEFAULT_TZ);
-    for (int i = 0; i < 50 && !net::timeValid(); i++) delay(200);
-    Serial.printf("[time] %s\n", net::timeValid() ? "synced" : "not synced");
-  }
+  if (online && !net::timeValid()) syncClock();
+  else if (online) net::syncTime(payload && payload->settings.tz.length() ? payload->settings.tz.c_str() : DEFAULT_TZ);
   readSensors(true);
   bool updated = checkForUpdate(false);
   if (!updated && payload) showPage(!drawn);  // already on screen: just bring the live parts up to date
