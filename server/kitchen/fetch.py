@@ -81,6 +81,10 @@ class StateStore:
             raw = nonce + AESGCM(self.key).encrypt(nonce, raw, b"state")
         self.path.write_bytes(raw)
 
+    def memo(self, module_id: str) -> dict[str, Any]:
+        """A module's own small state, saved with the store."""
+        return self.data.setdefault("_memo", {}).setdefault(module_id, {})
+
     def get(self, key: str) -> tuple[Any, datetime] | None:
         e = self.data.get(key)
         if not e:

@@ -43,7 +43,13 @@ class SetupNeeded(Exception):
     """Raise from fetch() when the module is missing configuration (e.g. an API key).
 
     The tile then shows the message as a friendly setup hint instead of an error.
+    With quiet=True (optional extras like Strava) the tile stays hidden instead,
+    and the hint only appears in the build log and status.json.
     """
+
+    def __init__(self, message: str, *, quiet: bool = False):
+        super().__init__(message)
+        self.quiet = quiet
 
 
 @dataclass
@@ -52,6 +58,8 @@ class FetchContext:
     now: datetime
     tz: tzinfo
     app: "AppConfig"
+    #: small per-module state kept between builds (encrypted), e.g. a rotating OAuth token
+    memo: dict[str, Any] = field(default_factory=dict)
 
     @property
     def location(self):
@@ -68,6 +76,7 @@ class RenderContext:
     slot: dict[str, Any] = field(default_factory=dict)  # per-slot options from the layout (e.g. variant)
     stale: bool = False                                  # data is a cached fallback
     fetched_at: datetime | None = None
+    peers: dict[str, Any] = field(default_factory=dict)  # other modules' data by id (see Module.uses)
 
 
 class Module:
@@ -82,6 +91,8 @@ class Module:
     #: how long fetched data stays fresh; a failed fetch falls back to cached data up to `max_stale`
     ttl: ClassVar[int] = 600
     max_stale: ClassVar[int] = 6 * 3600
+    #: fetch at most this often (seconds); between times the last result is reused. For rate-limited APIs.
+    min_interval: ClassVar[int] = 0
     #: drawn on a rounded card (the layout adds the card and its padding)
     card: ClassVar[bool] = True
     #: symbol shown in the card header (see render.icons.SYMBOLS)
@@ -100,6 +111,10 @@ class Module:
 
     def render(self, c: Canvas, box: Box, data: Any, ctx: RenderContext) -> None:
         raise NotImplementedError
+
+    def uses(self) -> list[str]:
+        """Ids of other modules whose data this one reads (via ctx.peers); they're fetched too."""
+        return []
 
     def has_card(self, slot: dict[str, Any]) -> bool:
         """Whether this slot is drawn on a card; override to vary by variant."""

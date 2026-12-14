@@ -2,15 +2,19 @@
 
 A kitchen dashboard for the **Seeed reTerminal E1001** (7.5" 800×480 black-and-white
 e-paper, ESP32-S3), styled after Apple's Home app: the time, weather for today and the
-week, your iCloud appointments, live CTA train countdowns, your teams' games,
-headlines with breaking-news detection, and an almanac. It's built so adding a new
-tile is one small Python file.
+week (with a full weather page), your iCloud appointments, live CTA train countdowns,
+your teams' games, breaking news, your Strava workouts, when to leave for your next
+appointment (with a code to book the Uber), what your Muse agent needs from you, and
+an almanac. It's built so adding a new tile is one small Python file.
 
 **It shows what matters right now.** Tiles appear only when they have something to
 say: the calendar when you have plans, your teams on game days, trains when trains
-are running, a wind or air-quality chip when it's notable, a black banner for
-breaking news or a weather warning. Everything else grows into the space. On a quiet
-evening the page is just a big clock, the weather and the week ahead.
+are running, what to wear in the morning, a ride tile before an appointment that's too
+far to walk, Muse when it needs you, last night's run at breakfast, a wind or
+air-quality chip when it's notable, a black banner for important breaking news (never
+stories about deaths). Everything else grows into the space, and when it's busy the
+least important tiles step aside. On a quiet evening the page is just a big clock, the
+weather and the week ahead.
 
 ```
 ┌──────────── GitHub Actions (every ~5 min) ───────────┐        ┌──── reTerminal E1001 ────┐
@@ -40,10 +44,13 @@ The three buttons on top: **right** = next page, **left** = previous, **green** 
 refresh now and go home. Hold **green for 5 s** to change Wi-Fi. The display returns to
 the home page 10 minutes after a button press.
 
-1. **Home**: date and time, current weather with a plain-language outlook ("Rain likely around 3 PM."),
-   status chips, the 7-day forecast, Up Next, trains and your games, and a rotating headline
-2. **Briefing**: top stories, Chicago news, sports headlines
-3. **Week**: the hourly forecast, the week's calendar, today's games league by league, almanac
+1. **Home**: date and time; temperature, feels-like and precipitation, with what to wear in the
+   morning or a plain-language outlook ("Rain likely around 3 PM.") otherwise; status chips; the
+   7-day forecast; and, when relevant: Ride, Up Next, Muse, trains, your games, Strava, breaking news
+2. **Weather**: current conditions, the 7-day list with temperature ranges, the next 24 hours as a
+   curve, and Apple Weather-style tiles: feels like, precipitation, wind, humidity, UV, sunrise/sunset
+3. **Briefing**: top stories, Chicago news, sports headlines
+4. **Week**: the week's calendar, today's games league by league, almanac
 
 `python -m kitchen preview` writes PNGs of exactly what the panel will show.
 
@@ -61,6 +68,14 @@ secrets** on GitHub (Settings → Secrets and variables → Actions):
 | `ICLOUD_CALENDAR_URL` | Calendar app → right-click a calendar → **Share Calendar… → Public Calendar** → copy the `webcal://` link. Several: separate with commas. |
 | `CTA_TRAIN_KEY` | Your CTA Train Tracker API key |
 | `CTA_WALK_MINUTES` | Optional: hide trains sooner than your walk to the station |
+| `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`, `STRAVA_REFRESH_TOKEN` | Optional, for the Strava tile. Create an app at [strava.com/settings/api](https://www.strava.com/settings/api) with callback domain `localhost`, then run `python tools/strava_auth.py --github`, which fills in all three. |
+| `MUSE_FEED_URL`, `MUSE_FEED_TOKEN` | Optional, for the Muse tile: where Muse keeps its status file, and a read-only token. See [docs/MUSE.md](docs/MUSE.md). |
+
+The **Ride** tile needs no secrets: it uses calendar events that have a map pin (pick the
+place from the suggestions when you add the event's location in Apple Calendar).
+Uber and Lyft don't offer ride data to personal projects, so it estimates the drive from
+the distance, and its QR code opens Uber (or Lyft, `ride.app` in config.yaml) with the
+destination filled in.
 
 ### 2. Publish (GitHub Pages)
 

@@ -19,6 +19,20 @@ STOP = {"with", "after", "from", "that", "this", "have", "will", "into", "over",
         "live", "updates", "news", "just", "year", "years", "first"}
 BREAKING_MARKERS = ("breaking", "live updates", "live:", "developing")
 
+# Topics a slot can leave out with `avoid: [death]`. Matched against the headline and summary.
+AVOID = {
+    "death": re.compile(
+        r"\b(die[sd]?|dying|dead|deaths?|deadly|kill(?:s|ed|ing|ings|er|ers)?|murder\w*|homicid\w*|fatal\w*|"
+        r"slain|shoot(?:s|ing|ings|er)?|shot dead|gun(?:man|men|fire)|massacre\w*|obituar\w*|funeral\w*|"
+        r"mourn\w*|pass(?:es|ed)? away|suicid\w*|overdos\w*|execut(?:ed|ion|ions)|casualt\w*|bod(?:y|ies)|"
+        r"stabb\w*|bombing\w*|remains|in memoriam|remembering|life and legacy|rip)\b", re.I),
+}
+
+
+def avoided(item: dict, topics: list[str]) -> bool:
+    text = f"{item.get('title', '')} {(item.get('summary') or '')[:240]}"
+    return any(AVOID[t].search(text) for t in topics if t in AVOID)
+
 
 def _words(t: str) -> set[str]:
     return {w.lower().strip("'’") for w in _WORD.findall(t)} - STOP
@@ -49,6 +63,7 @@ class News(Module):
         feeds: list[FeedSpec]
         title: str = "Headlines"
         breaking_minutes: int = 90      # how recent a story must be to count as breaking
+        breaking_sources: int = 4       # ...and how many outlets must carry it (2 if a feed marks it breaking)
         ticker_items: int = 6
         ticker_seconds: int = 60
 
@@ -93,7 +108,9 @@ class News(Module):
             it = cl["lead"]
             age_min = (now - it["ts"]) / 60 if it["ts"] else 9999
             marked = any(m in it["title"].lower() for m in BREAKING_MARKERS)
-            breaking = age_min <= self.options.breaking_minutes and (marked or len(cl["sources"]) >= 3)
+            n_src = len(cl["sources"])
+            breaking = age_min <= self.options.breaking_minutes and (
+                n_src >= self.options.breaking_sources or (marked and n_src >= 2))
             # importance: corroboration first, decayed by age
             score = len(cl["sources"]) * 3 + max(0.0, 6 - age_min / 60) + (10 if breaking else 0)
             out.append({**it, "sources": sorted(cl["sources"]), "breaking": breaking, "score": round(score, 2)})
@@ -104,11 +121,18 @@ class News(Module):
     def has_card(self, slot) -> bool:
         return slot.get("variant", "ticker") != "ticker"  # the ticker is its own capsule
 
-    def visible(self, data, ctx) -> bool:
+    def _items(self, data, ctx) -> list[dict]:
+        """The stories this slot shows: `avoid` topics left out, `only_breaking` honoured."""
         items = data["items"]
-        if ctx.slot.get("variant", "ticker") == "ticker" and ctx.slot.get("only_breaking"):
-            return any(i["breaking"] for i in items)
-        return bool(items)
+        avoid = ctx.slot.get("avoid") or []
+        if avoid:
+            items = [i for i in items if not avoided(i, avoid)]
+        if ctx.slot.get("only_breaking"):
+            items = [i for i in items if i["breaking"]]
+        return items
+
+    def visible(self, data, ctx) -> bool:
+        return bool(self._items(data, ctx))
 
     def render(self, c: Canvas, box: Box, data, ctx) -> None:
         v = ctx.slot.get("variant", "ticker")
@@ -127,10 +151,7 @@ class News(Module):
 
     def _ticker(self, c: Canvas, box: Box, data, ctx) -> None:
         """A capsule under the page that rotates through the top stories (on the device, every minute)."""
-        items = data["items"]
-        if ctx.slot.get("only_breaking"):
-            items = [i for i in items if i["breaking"]]
-        items = items[: self.options.ticker_items]
+        items = self._items(data, ctx)[: self.options.ticker_items]
         frames = []
         for it in items:
             f = Canvas(box.w, box.h)
@@ -152,7 +173,7 @@ class News(Module):
             ctx.live.cycle(box, frames, every=self.options.ticker_seconds)
 
     def _briefing(self, c: Canvas, box: Box, data, ctx) -> None:
-        items = data["items"]
+        items = self._items(data, ctx)
         inner = self.header(c, box, self.options.title)
         if not items:
             return
@@ -181,7 +202,7 @@ class News(Module):
 
     def _list(self, c: Canvas, box: Box, data, ctx) -> None:
         inner = self.header(c, box, self.options.title)
-        self._list_items(c, Box(inner.x, inner.y - 6, inner.w, inner.h + 6), data["items"], ctx)
+        self._list_items(c, Box(inner.x, inner.y - 6, inner.w, inner.h + 6), self._items(data, ctx), ctx)
 
     def _list_items(self, c: Canvas, box: Box, items: list[dict], ctx) -> None:
         y = box.y

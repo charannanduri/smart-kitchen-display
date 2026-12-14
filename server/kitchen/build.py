@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import time
@@ -30,6 +31,7 @@ class FetchResult:
     data: Any = None
     error: str | None = None
     setup: str | None = None
+    quiet: bool = False          # setup needed, but keep the tile hidden meanwhile
     stale: bool = False
     at: datetime | None = None
 
@@ -66,10 +68,18 @@ def instantiate(app: AppConfig) -> dict[str, Module]:
     return out
 
 
-def _used_modules(app: AppConfig) -> set[str]:
+def _used_modules(app: AppConfig, modules: dict[str, Module] | None = None) -> set[str]:
     used: set[str] = set()
     for p in app.pages:
         used_modules(p.layout, used)
+    if modules:  # plus the modules they read from
+        todo = list(used)
+        while todo:
+            m = modules.get(todo.pop())
+            for dep in (m.uses() if m else []):
+                if dep not in used:
+                    used.add(dep)
+                    todo.append(dep)
     return used
 
 
@@ -85,7 +95,8 @@ class _Slots:
         res = self.results[node["module"]]
         opts = {k: v for k, v in node.items() if k != "module"}
         return RenderContext(now=self.now, tz=self.app.tz, app=self.app, live=live or LiveLayer(), page=self.page,
-                             slot=opts, stale=res.stale, fetched_at=res.at)
+                             slot=opts, stale=res.stale, fetched_at=res.at,
+                             peers={mid: r.data for mid, r in self.results.items()})
 
     def card(self, node: dict) -> bool:
         m = self.modules[node["module"]]
@@ -94,7 +105,7 @@ class _Slots:
     def visible(self, node: dict) -> bool:
         m, res = self.modules[node["module"]], self.results[node["module"]]
         if res.setup:
-            return True               # setup hints stay until configured
+            return not res.quiet      # setup hints stay until configured (optional extras stay hidden)
         if res.data is None and res.error:
             return False              # failed with nothing cached: hide rather than show an error
         try:
@@ -124,7 +135,7 @@ class _Slots:
 
 async def fetch_all(app: AppConfig, modules: dict[str, Module], store: fetchlib.StateStore,
                     now: datetime) -> dict[str, FetchResult]:
-    used = _used_modules(app)
+    used = _used_modules(app, modules)
     missing = used - set(modules)
     if missing:
         raise SystemExit(f"layout references undefined modules: {', '.join(sorted(missing))}")
@@ -134,17 +145,22 @@ async def fetch_all(app: AppConfig, modules: dict[str, Module], store: fetchlib.
 
         async def one(mid: str, m: Module):
             t0 = time.perf_counter()
+            cached = store.get(mid)
+            if m.min_interval and cached and (datetime.now(timezone.utc) - cached[1]).total_seconds() < m.min_interval:
+                results[mid] = FetchResult(data=cached[0], at=cached[1])
+                log.info("fetch %-12s reused (min_interval)", mid)
+                return
             try:
-                data = await asyncio.wait_for(m.fetch(ctx), timeout=45)
+                mctx = dataclasses.replace(ctx, memo=store.memo(mid))
+                data = await asyncio.wait_for(m.fetch(mctx), timeout=45)
                 data = json.loads(json.dumps(data, default=str))  # same shape fresh or cached
                 store.put(mid, data)
                 results[mid] = FetchResult(data=data, at=datetime.now(timezone.utc))
                 log.info("fetch %-12s ok   %5.0f ms", mid, (time.perf_counter() - t0) * 1000)
             except SetupNeeded as e:
-                results[mid] = FetchResult(setup=str(e))
+                results[mid] = FetchResult(setup=str(e), quiet=e.quiet)
                 log.warning("fetch %-12s setup needed: %s", mid, e)
             except Exception as e:  # noqa: BLE001 - one bad module must not sink the build
-                cached = store.get(mid)
                 msg = f"{type(e).__name__}: {e}"
                 log.warning("fetch %-12s FAIL %s", mid, msg)
                 log.debug(traceback.format_exc())

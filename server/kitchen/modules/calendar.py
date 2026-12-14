@@ -18,6 +18,25 @@ def _local(v, tz) -> tuple[datetime, bool]:
     return datetime.combine(v, time.min, tz), True
 
 
+_GEO = re.compile(r"geo:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)")
+
+
+def _geo(ev) -> list[float] | None:
+    """[lat, lon] of an event's place: Apple Calendar's map pin, or the standard GEO property."""
+    g = ev.get("GEO")
+    if g is not None:
+        try:
+            return [float(g.latitude), float(g.longitude)]
+        except (AttributeError, TypeError, ValueError):
+            pass
+    pin = ev.get("X-APPLE-STRUCTURED-LOCATION")
+    if pin is not None:
+        m = _GEO.search(str(pin))
+        if m:
+            return [float(m[1]), float(m[2])]
+    return None
+
+
 def _fmt_time(d: datetime) -> tuple[str, str]:
     return f"{d.hour % 12 or 12}:{d.minute:02d}", ("a" if d.hour < 12 else "p")
 
@@ -63,7 +82,8 @@ class Calendar(Module):
                 e = _local(ev.decoded("DTEND"), ctx.tz)[0] if e_raw else s + (timedelta(days=1) if all_day else timedelta(hours=1))
                 events.append({"title": str(ev.get("SUMMARY", "(untitled)")).strip(), "start": s.isoformat(),
                                "end": e.isoformat(), "all_day": all_day,
-                               "location": str(ev.get("LOCATION", "")).split("\n")[0].strip(), "cal": cal_name})
+                               "location": str(ev.get("LOCATION", "")).split("\n")[0].strip(), "cal": cal_name,
+                               "geo": _geo(ev)})
         events.sort(key=lambda e: (e["start"], not e["all_day"]))
         return {"events": events}
 
@@ -72,9 +92,11 @@ class Calendar(Module):
         mk = lambda day, h, m, title, dur=60, all_day=False: {
             "title": title, "start": (d0 + timedelta(days=day, hours=h, minutes=m)).isoformat(),
             "end": (d0 + timedelta(days=day, hours=h, minutes=m + dur)).isoformat(), "all_day": all_day,
-            "location": "", "cal": "Demo"}
+            "location": "", "cal": "Demo", "geo": None}
+        dinner = {**mk(0, 18, 30, "Dinner with Priya & Sam"), "location": "Logan Square",
+                  "geo": [41.9217, -87.7076]}
         return {"events": [
-            mk(0, 18, 30, "Dinner with Priya & Sam"), mk(0, 20, 0, "Bears vs Packers watch party", 180),
+            dinner, mk(0, 20, 0, "Bears vs Packers watch party", 180),
             mk(1, 0, 0, "Recycling pickup", 1440, True), mk(1, 9, 30, "Dentist — Dr. Alvarez"),
             mk(1, 17, 15, "Yoga"), mk(2, 12, 0, "Lunch with Mom"), mk(3, 19, 0, "Book club"),
         ]}

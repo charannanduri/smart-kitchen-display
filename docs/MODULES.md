@@ -15,6 +15,15 @@ Two more make it a good citizen of the adaptive layout:
 | `visible(data, ctx)` | return `False` when there's nothing worth showing; the tile disappears and its neighbours grow into the space |
 | `measure(c, width, data, ctx)` | the content height it would like, as an `int` or a `(minimum, preferred)` pair; used for slots sized `height: auto` |
 
+And a few for modules that build on others or on rate-limited services:
+
+| | does |
+|---|---|
+| `uses()` | ids of other modules whose data you read as `ctx.peers[id]` (the ride tile reads `calendar` and `weather`) |
+| `ctx.memo` (in fetch) | a small dict kept between builds, encrypted, e.g. an OAuth token that rotates |
+| `min_interval = 900` | fetch at most every 15 minutes; builds in between reuse the last result |
+| `raise SetupNeeded(msg, quiet=True)` | an optional extra that isn't configured stays hidden instead of showing a hint |
+
 ## The smallest useful module
 
 ```python
@@ -102,7 +111,11 @@ Make `visible()` honest and the page sorts itself out. The built-in modules:
   League scoreboards appear only on days that league plays.
 - **cta_trains** hides when no trains are predicted.
 - **weather** adds chips only when they matter: wind gusts, poor air, high UV, NWS alerts.
-- **news** ticker with `only_breaking: true` appears only for breaking stories.
+- **news** ticker with `only_breaking: true` appears only for breaking stories (carried by 4+ outlets
+  within 90 minutes, or 2+ when a feed marks it breaking); `avoid: [death]` leaves out deaths and violence.
+- **ride** appears before a calendar event with a map pin that's too far to walk, until it starts.
+- **strava** shows a workout for 16 hours after it ends, and the week's totals Sunday evening and Monday morning.
+- **agent** (Muse) shows while something needs you or is in progress.
 
 A layout node can also be shown on a schedule: `when: {hours: "06:00-09:30", days: "mon-fri"}`.
 
@@ -137,7 +150,8 @@ Pages are trees of `rows` and `columns` (full reference at the top of
 
 - **Sizes:** `240` (px), `2fr` (a share of what's left), or `auto` (the module's own `measure()`).
 - **`grow: 1`:** leftover space goes to this child; otherwise the last child stretches, so edges line up.
-- **`priority`:** when space is short, `auto` tiles with lower priority shrink first.
+- **`priority`:** when space is short, `auto` tiles with lower priority shrink first, and if their
+  minimums still don't fit, they're left out, lowest priority first.
 - **`wrap_below: 560`** on a columns node stacks it as rows when it's narrower than that. The home
   page uses this to put the clock and the weather side by side once the right column disappears.
 - **`card: false`:** draw the slot directly on the page.

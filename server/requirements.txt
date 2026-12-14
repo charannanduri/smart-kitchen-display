@@ -7,3 +7,4 @@ recurring-ical-events>=2.2
 feedparser>=6.0
 cryptography>=42
 python-dateutil>=2.9
+segno>=1.6

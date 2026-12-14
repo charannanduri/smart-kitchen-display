@@ -79,6 +79,24 @@ modules:
   almanac:
     countdowns: []                   # e.g. [{name: "Mom's birthday", date: "03-14"}]
 
+  # Optional extras: each stays hidden until its secrets are set, and then only
+  # appears when it has something to say.
+
+  strava:                            # your latest workout, and a weekly recap
+    client_id: ${STRAVA_CLIENT_ID:-}
+    client_secret: ${STRAVA_CLIENT_SECRET:-}
+    refresh_token: ${STRAVA_REFRESH_TOKEN:-}
+
+  ride:                              # when to leave for an event too far to walk
+    app: uber                        # uber | lyft: which app the QR code opens
+    min_miles: 1.0
+
+  muse:                              # what Muse needs from you and is working on
+    type: agent
+    title: Muse
+    url: ${MUSE_FEED_URL:-}
+    token: ${MUSE_FEED_TOKEN:-}
+
 pages:
   # Tiles appear only when they have something to show (no events, no games,
   # no trains: no tile), and the rest of the page grows into the space.
@@ -97,13 +115,38 @@ pages:
                   height: auto
                 - {module: weather, variant: week}
             - width: 372
+              # When it's busy, tiles shrink and then drop out by priority (lowest first).
               rows:
-                - {module: calendar, days: 2, height: auto, grow: 1, priority: -1}
-                - {module: trains, height: auto, priority: 1}
-                - {module: sports, variant: teams, height: auto}
-        - {module: headlines, variant: ticker, height: 36}
+                - {module: ride, height: auto, priority: 4}
+                - {module: calendar, days: 2, height: auto, grow: 1, priority: 1}
+                - {module: muse, height: auto, priority: 2}
+                - {module: trains, height: auto, priority: 3}
+                - {module: sports, variant: teams, height: auto, priority: 0}
+                - {module: strava, height: auto, priority: -1}
+        # Only for breaking news, and never stories about deaths. Otherwise it
+        # disappears and the tiles above stretch down into its space.
+        - {module: headlines, variant: ticker, only_breaking: true, avoid: [death], height: 36}
 
-  # Page 2: the morning paper (right button).
+  # Page 2: the weather in detail (right button).
+  - id: weather
+    layout:
+      columns:
+        - width: 300
+          rows:
+            - {module: weather, variant: now, height: auto}
+            - {module: weather, variant: daily}
+        - rows:
+            - {module: weather, variant: chart, height: 176}
+            - columns:
+                - {module: weather, variant: tile, tile: feels_like}
+                - {module: weather, variant: tile, tile: precipitation}
+                - {module: weather, variant: tile, tile: wind}
+            - columns:
+                - {module: weather, variant: tile, tile: humidity}
+                - {module: weather, variant: tile, tile: uv}
+                - {module: weather, variant: tile, tile: sun}
+
+  # Page 3: the morning paper (right button again).
   - id: briefing
     layout:
       columns:
@@ -113,12 +156,10 @@ pages:
             - {module: chicago, variant: list}
             - {module: sports, variant: headlines}
 
-  # Page 3: the days ahead (right button again).
+  # Page 4: the days ahead.
   - id: week
     layout:
-      rows:
-        - {module: weather, variant: hourly, height: auto}
-        - columns:
-            - {module: calendar, title: This Week, width: 1.4fr}
-            - {module: sports, variant: scores}
-            - {module: almanac}
+      columns:
+        - {module: calendar, title: This Week, width: 1.4fr}
+        - {module: sports, variant: scores}
+        - {module: almanac}

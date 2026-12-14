@@ -58,6 +58,11 @@ jobs:
           ICLOUD_CALENDAR_URL: ${{ secrets.ICLOUD_CALENDAR_URL }}
           CTA_TRAIN_KEY: ${{ secrets.CTA_TRAIN_KEY }}
           CTA_WALK_MINUTES: ${{ secrets.CTA_WALK_MINUTES }}
+          STRAVA_CLIENT_ID: ${{ secrets.STRAVA_CLIENT_ID }}
+          STRAVA_CLIENT_SECRET: ${{ secrets.STRAVA_CLIENT_SECRET }}
+          STRAVA_REFRESH_TOKEN: ${{ secrets.STRAVA_REFRESH_TOKEN }}
+          MUSE_FEED_URL: ${{ secrets.MUSE_FEED_URL }}
+          MUSE_FEED_TOKEN: ${{ secrets.MUSE_FEED_TOKEN }}
         run: |
           if [ -z "$DISPLAY_KEY" ]; then
             echo "::error::Add the DISPLAY_KEY repository secret (see README)."; exit 1

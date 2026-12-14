@@ -25,6 +25,8 @@ The layout adapts to what there is to show:
   * `when: {hours: "06:00-09:30", days: "mon-fri"}` shows a node only then.
   * When space is short, `auto` children shrink toward their minimum, those
     with the lowest `priority` first (default 0; ties: the last child first).
+    If even the minimums don't fit, children are left out in that same order,
+    so a busy moment shows the most important tiles rather than squashed ones.
   * Space nobody claims goes to children marked `grow: <weight>`; if none is
     visible, the last child stretches, so cards always line up at the edges.
   * `wrap_below: 600` on a columns node stacks its children as rows when the
@@ -148,12 +150,14 @@ class Solver:
             return (0, 0)
         gap = node.get("gap", self.gap)
         if self._stacked(node, width):
-            lo = hi = gap * (len(kids) - 1)
+            ms = []
             for k in kids:
                 kind, v = _spec(k.get("height", "auto" if "columns" in node else None))
-                m = (int(v), int(v)) if kind == "px" else self.measure(k, width)
-                lo, hi = lo + m[0], hi + m[1]
-            return (lo, hi)
+                ms.append((int(v), int(v)) if kind == "px" else self.measure(k, width))
+            hi = gap * (len(kids) - 1) + sum(m[1] for m in ms)
+            # It can leave children out when short of space (see _fit), down to the one it keeps last.
+            keep = max(range(len(kids)), key=lambda j: (float(kids[j].get("priority", 0)), -j))
+            return (ms[keep][0], hi)
         widths = self._alloc(width, kids, "width", gap, [None] * len(kids))
         ms = [self.measure(k, w) for k, w in zip(kids, widths)]
         return (max(m[0] for m in ms), max(m[1] for m in ms))
@@ -188,6 +192,11 @@ class Solver:
                     cut = min(-rest, sizes[i] - mins[i])
                     sizes[i] -= cut
                     rest += cut
+        if rest < 0 and sum(reserve) > 0:  # still too much: flexible children give back their minimum
+            tot = sum(reserve)
+            cut = min(-rest, tot)
+            reserve = [r - cut * r / tot for r in reserve]
+            rest += cut
         frs = [(i, v) for i, (kind, v) in enumerate(specs) if kind == "fr" or (kind == "auto" and intrinsic[i] is None)]
         for i in range(n):
             sizes[i] += reserve[i]
@@ -205,6 +214,20 @@ class Solver:
                 sizes[i] += round(acc + share) - round(acc)
                 acc += share
         return [max(0, int(round(s))) for s in sizes]
+
+    def _fit(self, kids: list[dict], intrinsic: list, total: int, key: str, gap: int) -> tuple[list, list]:
+        """Leave children out, lowest priority first (ties: last first), until their minimums fit."""
+        kids, intrinsic = list(kids), list(intrinsic)
+        while len(kids) > 1:
+            need = gap * (len(kids) - 1)
+            for k, m in zip(kids, intrinsic):
+                kind, v = _spec(k.get(key))
+                need += v if kind == "px" else (m[0] if m else 0)
+            if need <= total:
+                break
+            i = min(range(len(kids)), key=lambda j: (float(kids[j].get("priority", 0)), -j))
+            del kids[i], intrinsic[i]
+        return kids, intrinsic
 
     # placement ------------------------------------------------------------------
     def solve(self, node: dict, box: Box) -> list[Slot]:
@@ -229,6 +252,7 @@ class Solver:
             if "columns" in node:  # wrapped: children size to their content
                 kids = [{**k, "height": k.get("height", "auto")} for k in kids]
             intrinsic = [None if _spec(k.get(key))[0] == "px" else self._intrinsic(k, box.w) for k in kids]
+            kids, intrinsic = self._fit(kids, intrinsic, box.h, key, gap)
             sizes = self._alloc(box.h, kids, key, gap, intrinsic)
             y = box.y
             for k, h in zip(kids, sizes):

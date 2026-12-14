@@ -9,7 +9,9 @@ them, as SF Symbols do.
     weather_icon(c, box, wmo_code, is_day)
     symbol(c, box, "tram" | "calendar" | "house" | "sportscourt" | "newspaper" |
                    "sunrise" | "sunset" | "drop" | "wind" | "warning" | "clock" |
-                   "moon" | "sun" | "cloud" | "uv")
+                   "moon" | "sun" | "cloud" | "uv" | "thermometer" | "umbrella" |
+                   "tshirt" | "car" | "rings" | "sparkles" | "check" | "ellipsis" | "bell")
+    compass(c, box, wind_from_degrees)
     moon_phase(c, box, phase)
 """
 from __future__ import annotations
@@ -265,8 +267,94 @@ def _clock(pen: Pen):
     pen.line(0.5, 0.5, 0.68, 0.60, 0.075, PAPER)
 
 
+def _thermometer(pen: Pen):
+    pen.rrect(0.38, 0.06, 0.62, 0.66, 0.12)
+    pen.circle(0.5, 0.75, 0.19)
+    pen.line(0.5, 0.30, 0.5, 0.74, 0.07, PAPER)
+    pen.circle(0.5, 0.75, 0.08, PAPER)
+    pen.circle(0.5, 0.75, 0.05)
+    pen.line(0.5, 0.40, 0.5, 0.74, 0.05)
+
+
+def _umbrella(pen: Pen):
+    cx, cy, r = 0.5, 0.50, 0.44
+    x, y = pen.p(cx, cy)
+    rr = r * pen.S
+    pen.d.pieslice((x - rr, y - rr, x + rr, y + rr), 180, 360, fill=INK)
+    for sx in (0.28, 0.72):
+        pen.circle(sx, cy + 0.01, 0.11, PAPER)
+    pen.line(0.5, 0.46, 0.5, 0.80, 0.075)
+    pen.arc(0.40, 0.80, 0.10, 0, 180, 0.075)
+
+
+def _tshirt(pen: Pen):
+    pen.poly([(0.35, 0.15), (0.43, 0.15), (0.5, 0.23), (0.57, 0.15), (0.65, 0.15), (0.93, 0.34), (0.83, 0.51),
+              (0.74, 0.45), (0.74, 0.87), (0.26, 0.87), (0.26, 0.45), (0.17, 0.51), (0.07, 0.34)], grow=0.02)
+
+
+def _car(pen: Pen):  # car.fill, seen from the front
+    pen.poly([(0.21, 0.48), (0.30, 0.20), (0.70, 0.20), (0.79, 0.48)], grow=0.03)
+    pen.rrect(0.08, 0.44, 0.92, 0.76, 0.10)
+    pen.poly([(0.29, 0.44), (0.35, 0.28), (0.65, 0.28), (0.71, 0.44)], PAPER)
+    pen.circle(0.23, 0.60, 0.065, PAPER)
+    pen.circle(0.77, 0.60, 0.065, PAPER)
+    pen.rrect(0.39, 0.585, 0.61, 0.625, 0.02, PAPER)
+    pen.rrect(0.13, 0.70, 0.31, 0.90, 0.06)
+    pen.rrect(0.69, 0.70, 0.87, 0.90, 0.06)
+
+
+def _rings(pen: Pen):  # activity rings
+    for r, sweep in ((0.47, 300), (0.30, 250)):
+        pen.arc(0.5, 0.5, r, -90, -90 + sweep, 0.13)
+        a = math.radians(-90 + sweep)
+        pen.circle(0.5 + math.cos(a) * (r - 0.065), 0.5 + math.sin(a) * (r - 0.065), 0.065)
+        pen.circle(0.5, 0.5 - r + 0.065, 0.065)
+    pen.circle(0.5, 0.5, 0.10)
+
+
+def _star4(pen: Pen, cx: float, cy: float, r: float, waist: float = 0.30):
+    pts = []
+    for i in range(16):
+        a = math.pi / 8 * i - math.pi / 2
+        rr = r if i % 4 == 0 else (r * waist if i % 4 == 2 else r * (waist + 0.16))
+        pts.append((cx + math.cos(a) * rr, cy + math.sin(a) * rr))
+    pen.poly(pts)
+
+
+def _sparkles(pen: Pen):
+    _star4(pen, 0.40, 0.58, 0.40)
+    _star4(pen, 0.80, 0.19, 0.18)
+
+
+def _check(pen: Pen):
+    pen.circle(0.5, 0.5, 0.45)
+    pen.polyline([(0.29, 0.52), (0.44, 0.67), (0.72, 0.36)], 0.09, PAPER)
+
+
+def _ellipsis(pen: Pen):
+    pen.circle(0.5, 0.5, 0.45)
+    for x in (0.30, 0.5, 0.70):
+        pen.circle(x, 0.5, 0.065, PAPER)
+
+
+def _bell(pen: Pen):
+    pen.circle(0.5, 0.10, 0.07)
+    pen.poly([(0.22, 0.70), (0.26, 0.40), (0.36, 0.20), (0.5, 0.15), (0.64, 0.20), (0.74, 0.40), (0.78, 0.70),
+              (0.88, 0.78), (0.12, 0.78)], grow=0.03)
+    pen.circle(0.5, 0.86, 0.09)
+
+
 SYMBOLS: dict[str, Painter] = {
     "house": _house,
+    "thermometer": _thermometer,
+    "umbrella": _umbrella,
+    "tshirt": _tshirt,
+    "car": _car,
+    "rings": _rings,
+    "sparkles": _sparkles,
+    "check": _check,
+    "ellipsis": _ellipsis,
+    "bell": _bell,
     "tram": _tram,
     "calendar": _calendar,
     "sportscourt": _ball,
@@ -310,6 +398,33 @@ def symbol(c: Canvas, box: Box, name: str, fill: int = 0) -> None:
 
 
 glyph = symbol  # backwards compatible name
+
+
+def compass(c: Canvas, box: Box, from_deg: float) -> None:
+    """A wind compass: a ring with ticks, N at the top, and an arrow along the wind's path."""
+    sq, size = _square(box)
+
+    def paint(d: ImageDraw.ImageDraw, k: int):
+        pen = Pen(d, size, k)
+        pen.arc(0.5, 0.5, 0.48, 0, 360, 0.035)
+        for i in range(1, 12):
+            a = math.radians(i * 30 - 90)
+            r1 = 0.36 if i % 3 == 0 else 0.40
+            pen.line(0.5 + math.cos(a) * r1, 0.5 + math.sin(a) * r1, 0.5 + math.cos(a) * 0.45,
+                     0.5 + math.sin(a) * 0.45, 0.03)
+        to = math.radians(from_deg + 180 - 90)  # meteorological direction is where it comes FROM
+        ux, uy = math.cos(to), math.sin(to)
+        px, py = -uy, ux
+        tip = (0.5 + ux * 0.27, 0.5 + uy * 0.27)
+        tail = (0.5 - ux * 0.27, 0.5 - uy * 0.27)
+        pen.line(*tail, tip[0] - ux * 0.06, tip[1] - uy * 0.06, 0.06)
+        pen.poly([(tip[0] + ux * 0.04, tip[1] + uy * 0.04),
+                  (tip[0] - ux * 0.13 + px * 0.10, tip[1] - uy * 0.13 + py * 0.10),
+                  (tip[0] - ux * 0.13 - px * 0.10, tip[1] - uy * 0.13 - py * 0.10)])
+        pen.circle(*tail, 0.055)
+
+    c.supersample(sq, paint)
+    c.text(sq.cx, sq.y + max(11, size // 6) + 1, "N", "caption", anchor="ms")
 
 
 def moon_phase(c: Canvas, box: Box, phase: float) -> None:
