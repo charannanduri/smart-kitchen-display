@@ -20,7 +20,7 @@ location:
   longitude: ${HOME_LON:--87.6309}
 
 device:
-  check_minutes: 5           # how often the display looks for a new build
+  check_minutes: 2           # how often the display looks for a new build
   full_refresh_minutes: 60   # full refresh (brief flash) to clear e-paper ghosting
   quiet_hours: ["00:30", "05:30"]
   page_timeout_minutes: 10   # after a button press, return to the first page
@@ -43,25 +43,25 @@ modules:
   trains:
     type: cta_trains
     api_key: ${CTA_TRAIN_KEY}
-    stations: []                     # empty = the stations nearest home; or ["Belmont", "40380"]
+    stations: ${CTA_STATIONS:-}      # map ids or names, comma separated; empty = the nearest to home
     nearest: 2
+    max_rows: 4
     walk_minutes: ${CTA_WALK_MINUTES:-0}
 
   sports:
-    teams:
-      - nfl:CHI       # Bears
+    teams:            # most important first: when space is short, the first teams win
+      - ncaaf:194     # Ohio State football
       - nfl:CLE       # Browns
-      - nba:CHI       # Bulls
       - nba:CLE       # Cavaliers
+      - mlb:CLE       # Guardians
+      - nfl:CHI       # Bears
+      - nba:CHI       # Bulls
       - nhl:CHI       # Blackhawks
       - mlb:CHC       # Cubs
       - mlb:CHW       # White Sox
-      - mlb:CLE       # Guardians
       - wnba:CHI      # Sky
       - mls:CHI       # Fire
-      - ncaaf:194     # Ohio State football
       - ncaam:194     # Ohio State men's basketball
-    leagues: [nfl, nba]
 
   headlines:
     type: news
@@ -100,6 +100,12 @@ modules:
     title: Muse
     url: ${MUSE_FEED_URL:-}
     token: ${MUSE_FEED_TOKEN:-}
+
+  train_map:                         # a live map of the 'L', centred on your stations
+    type: cta_map
+    api_key: ${CTA_TRAIN_KEY}
+    stations: ${CTA_STATIONS:-}      # the same stations as the Trains tile
+    walk_minutes: ${CTA_WALK_MINUTES:-0}
 
 pages:
   # Tiles appear only when they have something to show (no events, no games,
@@ -159,12 +165,23 @@ pages:
         - width: 300
           rows:
             - {module: chicago, variant: list}
-            - {module: sports, variant: headlines}
+            - {module: sports, variant: headlines, title: Your Teams}
 
   # Page 4: the days ahead.
   - id: week
     layout:
       columns:
-        - {module: calendar, title: This Week, width: 1.4fr}
-        - {module: sports, variant: scores}
-        - {module: almanac}
+        - {module: calendar, title: This Week}
+        - rows:
+            - {module: sports, variant: week}
+            - {module: almanac, height: auto}
+
+  # Page 5: the 'L', live. A close-up around your stations with your lines' trains,
+  # their next trains, and every train on the network; the device moves them each minute.
+  - id: trains
+    layout:
+      columns:
+        - rows:
+            - {module: train_map, variant: zoom}
+            - {module: train_map, variant: arrivals, height: auto}
+        - {module: train_map, variant: network, width: 220}

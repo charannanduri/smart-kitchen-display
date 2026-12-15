@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from kitchen import Box, Canvas, Module, fetch, register
 from kitchen.module import hm
+from kitchen.modules.news import draw_list
 from kitchen.render.theme import HEADER_H
 
 BASE = "https://site.api.espn.com/apis/site/v2/sports/"
@@ -53,137 +54,183 @@ def _game(e: dict, league: str) -> dict:
 
 @register("sports")
 class Sports(Module):
-    """Your teams' games, today's league scoreboards and sports headlines (ESPN).
+    """Your teams: their games when they matter, and their news (ESPN).
 
-    Shows up only when there's something to see: a game of yours that is live, on
-    today, or just finished; a league scoreboard only on days that league plays.
+    `teams` is in order of importance: when there isn't room for everything, the
+    first teams win. A game shows only while it matters: live, starting soon, or
+    just finished (last night's result at breakfast).
     """
 
     ttl = 300
     icon = "sportscourt"
 
     class Options(Module.Options):
-        teams: list[str] = []            # "nfl:CHI", "nba:CLE", "ncaaf:194" (ESPN abbreviation or id)
-        leagues: list[str] = ["nfl", "nba"]  # league-wide scoreboards + headlines
+        teams: list[str] = []            # most important first: "ncaaf:194", "nfl:CLE" (ESPN abbreviation or id)
         days_back: int = 3
         days_ahead: int = 7
-        final_hours: int = 15            # keep a final score up this long after the start (morning after)
+        soon_hours: int = 12             # an upcoming game shows from this long before (or all day on game day)
+        final_hours: int = 15            # a final score stays this long after the start (the morning after)
+        news: bool = True                # the teams' headlines, for the `headlines` variant
+        news_days: int = 2
         title: str = "Games"
 
     async def fetch(self, ctx):
         now = datetime.now(timezone.utc)
         lo, hi = now - timedelta(days=self.options.days_back), now + timedelta(days=self.options.days_ahead)
-        mine: dict[str, dict] = {}
-        my_ids: set[tuple[str, str]] = set()
+        games: dict[str, dict] = {}
+        prio: dict[tuple[str, str], int] = {}   # (league, team id) -> rank in `teams`
 
-        async def schedule(path: str, team: str, stype: str) -> dict:
+        async def get(path: str, **params) -> dict:
             try:
-                return await fetch.get_json(ctx.http, f"{BASE}{path}/teams/{team.lower()}/schedule",
-                                            params={"seasontype": stype} if stype else {})
-            except Exception:  # noqa: BLE001
+                return await fetch.get_json(ctx.http, f"{BASE}{path}", params=params)
+            except Exception:  # noqa: BLE001 - one team's hiccup shouldn't sink the rest
                 return {}
 
-        async def team_sched(spec: str):
-            league, team = spec.split(":", 1)
+        async def team(rank: int, spec: str) -> list[dict]:
+            league, abbr = spec.split(":", 1)
             path = LEAGUES[league][0]
             types = ["2", "3"] if league in ("ncaaf", "nfl", "ncaam", "nba", "nhl", "mlb") else [""]
-            for d in await asyncio.gather(*(schedule(path, team, t) for t in types)):
-                if not d:
-                    continue
-                tid = str(d.get("team", {}).get("id", team))
-                my_ids.add((league, tid))
+            scheds = await asyncio.gather(*(get(f"{path}/teams/{abbr.lower()}/schedule",
+                                                **({"seasontype": t} if t else {})) for t in types))
+            info = next((d["team"] for d in scheds if d.get("team", {}).get("id")), None)
+            if info is None:
+                return []
+            tid = str(info["id"])
+            prio.setdefault((league, tid), rank)
+            for d in scheds:
                 for e in d.get("events", []):
-                    when = datetime.fromisoformat(e["date"])
-                    if lo <= when <= hi:
+                    if lo <= datetime.fromisoformat(e["date"]) <= hi:
                         g = _game(e, league)
-                        mine[g["id"]] = g
+                        games[g["id"]] = g
+            if not self.options.news:
+                return []
+            label = info.get("name") or info.get("displayName") or abbr
+            if league.startswith("ncaa"):  # "Ohio State Football": the school, and which team
+                label = f"{info.get('location') or label} {'Football' if league == 'ncaaf' else 'Basketball'}"
+            d = await get(f"{path}/news", team=tid, limit=12)
+            return [{"title": a.get("headline", ""), "source": label, "rank": rank,
+                     "ts": int(datetime.fromisoformat(a["published"]).timestamp()) if a.get("published") else None}
+                    for a in d.get("articles", [])
+                    if a.get("type") != "Media" and about(a, tid)]
 
-        async def scoreboard(league: str):
-            d = await fetch.get_json(ctx.http, f"{BASE}{LEAGUES[league][0]}/scoreboard")
-            return league, [_game(e, league) for e in d.get("events", [])]
+        def about(a: dict, tid: str) -> bool:
+            """A story about this team (or its game), not a league-wide roundup that mentions it."""
+            teams = {str(c.get("teamId")) for c in a.get("categories", []) if c.get("type") == "team"}
+            return tid in teams and len(teams) <= 2
 
-        async def news(league: str):
-            d = await fetch.get_json(ctx.http, f"{BASE}{LEAGUES[league][0]}/news", params={"limit": 8})
-            return [{"league": LEAGUES[league][1], "headline": a.get("headline", ""),
-                     "published": a.get("published", "")} for a in d.get("articles", [])]
+        async def scoreboard(league: str) -> list[dict]:
+            d = await get(f"{LEAGUES[league][0]}/scoreboard")
+            return [_game(e, league) for e in d.get("events", [])]
 
-        team_leagues = {t.split(":", 1)[0] for t in self.options.teams}
-        _, boards, news_lists = await asyncio.gather(  # everything at once
-            asyncio.gather(*(team_sched(t) for t in self.options.teams)),
-            asyncio.gather(*(scoreboard(lg) for lg in sorted(team_leagues | set(self.options.leagues)))),
-            asyncio.gather(*(news(lg) for lg in self.options.leagues), return_exceptions=True))
-        boards = dict(boards)
-        # live scoreboards are fresher than team schedules
-        for lg, games in boards.items():
-            for g in games:
-                if g["id"] in mine:
-                    mine[g["id"]] = g
-        heads = [h for chunk in news_lists if isinstance(chunk, list) for h in chunk]
-        heads.sort(key=lambda a: a["published"], reverse=True)
-        for g in mine.values():
-            g["mine"] = [side for side in ("home", "away") if (g["league"], g[side].get("id")) in my_ids]
-        return {"mine": list(mine.values()),
-                "boards": {lg: boards.get(lg, []) for lg in self.options.leagues},
-                "headlines": heads[:16]}
+        leagues = sorted({t.split(":", 1)[0] for t in self.options.teams})
+        news, boards = await asyncio.gather(  # everything at once
+            asyncio.gather(*(team(i, t) for i, t in enumerate(self.options.teams))),
+            asyncio.gather(*(scoreboard(lg) for lg in leagues)))
+        for g in (g for board in boards for g in board):  # scoreboards are fresher than team schedules
+            if g["id"] in games:
+                games[g["id"]] = g
+        if not prio:
+            raise RuntimeError("ESPN returned none of the teams")
+        for g in games.values():  # a game ranks as its more important team
+            g["rank"] = min(prio.get((g["league"], g[s].get("id")), 99) for s in ("home", "away"))
+        return {"games": sorted(games.values(), key=lambda g: g["start"]), "headlines": self._news(news)}
 
-    # ------------------------------------------------------------------ render
+    def _news(self, per_team: list[list[dict]]) -> list[dict]:
+        """Recent stories, a round at a time: each team's newest in order of importance, then
+        each one's second newest... so every team gets a say and the first teams lead."""
+        cutoff = datetime.now(timezone.utc).timestamp() - self.options.news_days * 86400
+        seen: set[str] = set()
+        queues = []
+        for stories in per_team:
+            q = []
+            for s in sorted(stories, key=lambda s: -(s["ts"] or 0)):
+                if s["title"] and (s["ts"] or 0) >= cutoff and s["title"] not in seen:
+                    seen.add(s["title"])
+                    q.append(s)
+            queues.append(q)
+        out = []
+        for r in range(max(map(len, queues), default=0)):
+            out += [q[r] for q in queues if r < len(q)]
+        return out[:24]
+
+    def demo(self, ctx):
+        now = datetime.now(timezone.utc)
+        t = lambda name, abbr, tid, score=None, winner=False: {"id": tid, "abbr": abbr, "name": name,
+                                                               "score": score, "winner": winner}
+        g = lambda gid, league, rank, hours, state, detail, away, home: {
+            "id": gid, "league": league, "rank": rank, "start": (now + timedelta(hours=hours)).isoformat(),
+            "state": state, "completed": state == "post", "detail": detail, "name": "", "tv": "", "note": "",
+            "away": away, "home": home}
+        ts = lambda h: int((now - timedelta(hours=h)).timestamp())
+        return {
+            "games": [
+                g("1", "ncaaf", 0, 26, "pre", "", t("Michigan", "MICH", "130"), t("Ohio State", "OSU", "194")),
+                g("2", "nba", 2, -1, "in", "5:51 - 4th", t("Heat", "MIA", "14", "101"), t("Cavaliers", "CLE", "5", "106")),
+                g("3", "nfl", 1, -14, "post", "Final", t("Browns", "CLE", "5", "24", True), t("Bears", "CHI", "3", "20")),
+            ],
+            "headlines": [
+                {"title": "Buckeyes open as favorites in the playoff quarterfinal", "source": "Ohio State Football",
+                 "ts": ts(2), "rank": 0},
+                {"title": "Browns' rookie quarterback earns a second straight start", "source": "Browns",
+                 "ts": ts(5), "rank": 1},
+                {"title": "Cavaliers look to end their three-game skid at home", "source": "Cavaliers",
+                 "ts": ts(3), "rank": 2},
+                {"title": "Bears sign veteran safety to the practice squad", "source": "Bears", "ts": ts(8),
+                 "rank": 4},
+            ]}
+
+    # ------------------------------------------------------------------ which games
     ROW_H = 32
+    GROUP_H = 24
 
     @staticmethod
     def _start(g: dict, tz) -> datetime:
         return datetime.fromisoformat(g["start"]).astimezone(tz)
 
     def _relevant(self, g: dict, now: datetime) -> bool:
-        """Live, on today, or finished within the last `final_hours` (last night's result at breakfast)."""
+        """Live; starting soon or later today; or finished within `final_hours` of the start."""
         start = self._start(g, now.tzinfo)
         if g["state"] == "in":
             return True
         if g["state"] == "pre":
-            return start.date() == now.date()
-        return (now - start).total_seconds() <= self.options.final_hours * 3600
+            return start.date() == now.date() or start - now <= timedelta(hours=self.options.soon_hours)
+        return timedelta(0) <= now - start <= timedelta(hours=self.options.final_hours)
 
-    def _my_games(self, data, ctx) -> list[dict]:
+    def _games(self, data, ctx, *, week: bool = False) -> list[dict]:
+        """Games worth showing, most important first (see `teams`), live before upcoming before final.
+        week: also the coming week's schedule, after anything that matters right now."""
+        horizon = ctx.now + timedelta(days=7)
+        out = [g for g in data.get("games") or []
+               if self._relevant(g, ctx.now) or (week and g["state"] == "pre" and self._start(g, ctx.tz) < horizon)]
         order = {"in": 0, "pre": 1, "post": 2}
-        games = [g for g in data["mine"] if self._relevant(g, ctx.now)]
-        return sorted(games, key=lambda g: (order.get(g["state"], 3), g["start"]))
-
-    def _boards(self, data, ctx) -> list[tuple[str, list[dict]]]:
-        order = {"in": 0, "pre": 1, "post": 2}
-        out = []
-        for lg, games in data["boards"].items():
-            today = [g for g in games if self._start(g, ctx.tz).date() == ctx.now.date() or g["state"] == "in"]
-            if today:
-                out.append((lg, sorted(today, key=lambda g: (order.get(g["state"], 3), g["start"]))))
-        return out
+        return sorted(out, key=lambda g: (not self._relevant(g, ctx.now), g.get("rank", 99),
+                                          order.get(g["state"], 3), g["start"]))
 
     def visible(self, data, ctx) -> bool:
         v = ctx.slot.get("variant", "teams")
-        if v == "teams":
-            return bool(self._my_games(data, ctx))
-        if v == "scores":
-            return bool(self._boards(data, ctx))
-        return bool(data["headlines"])
+        if v == "headlines":
+            return bool(data.get("headlines"))
+        return bool(self._games(data, ctx, week=v == "week"))
 
     def measure(self, c: Canvas, width: int, data, ctx):
-        v = ctx.slot.get("variant", "teams")
-        if v == "teams":
-            n = len(self._my_games(data, ctx))
+        if ctx.slot.get("variant", "teams") == "teams":
+            n = len(self._games(data, ctx))
             return (HEADER_H + self.ROW_H - 6, HEADER_H + self.ROW_H * min(n, 4) - 6)
         return None
 
     def render(self, c: Canvas, box: Box, data, ctx) -> None:
         v = ctx.slot.get("variant", "teams")
-        {"teams": self._teams, "scores": self._scores, "headlines": self._headlines}[v](c, box, data, ctx)
+        {"teams": self._teams, "week": self._week, "headlines": self._headlines}[v](c, box, data, ctx)
 
-    def _status(self, g: dict, ctx) -> tuple[str, bool]:
+    # ------------------------------------------------------------------ drawing
+    def _status(self, g: dict, ctx, *, day: bool = True) -> tuple[str, bool]:
         """(text, is_live) for the right-hand status column."""
         if g["state"] == "in":
             return g["detail"].replace(" - ", " "), True
         if g["state"] == "post":
             return ("Final" if "OT" not in g["detail"] else g["detail"].replace("/", " ")), False
         st = self._start(g, ctx.tz)
-        day = "" if st.date() == ctx.now.date() else st.strftime("%a ")
-        return day + hm(st), False
+        return ("" if not day or st.date() == ctx.now.date() else st.strftime("%a ")) + hm(st), False
 
     # The widest game clock a league shows, so a live one has room as it changes.
     CLOCK_SAMPLE = {"ncaam": "12:34 2nd Half", "ncaaw": "End of 4th", "mlb": "Bot 9th", "mls": "90'+4'",
@@ -199,17 +246,54 @@ class Sports(Module):
         return True
 
     def _teams(self, c: Canvas, box: Box, data, ctx) -> None:
-        games = self._my_games(data, ctx)
-        live = sum(g["state"] == "in" for g in games)
+        games = self._games(data, ctx)
+        room = box.h - HEADER_H + 8
+        n = max(1, min(len(games), room // self.ROW_H))
+        shown = games[:n]
+        # given more room than today's games need (an otherwise empty column): what's next
+        k = (room - n * self.ROW_H - self.GROUP_H) // self.ROW_H
+        later = [g for g in self._games(data, ctx, week=True) if g not in shown][: max(0, k)]
+        live = sum(g["state"] == "in" for g in shown)
         inner = self.header(c, box, self.options.title, f"{live} live" if live else None)
-        n = max(1, min(len(games), (inner.h + 8) // self.ROW_H))
         y = inner.y - 6
-        for g in games[:n]:
+        for g in shown:
             self._game_row(c, inner, y + 21, g, ctx)
             y += self.ROW_H
+        if later:
+            c.text(inner.x, y + 17, "Coming Up", "footnote_strong")
+            y += self.GROUP_H
+            for g in sorted(later, key=lambda g: g["start"]):
+                self._game_row(c, inner, y + 21, g, ctx)
+                y += self.ROW_H
 
-    def _game_row(self, c: Canvas, box: Box, bl: int, g: dict, ctx) -> None:
-        text, live = self._status(g, ctx)
+    def _week(self, c: Canvas, box: Box, data, ctx) -> None:
+        """The days ahead: the most important games that fit, by day."""
+        games = self._games(data, ctx, week=True)
+        day = lambda g: max(self._start(g, ctx.tz).date(), ctx.now.date())
+        # keep the most important games that fit, counting a label for each new day
+        keep: list[dict] = []
+        for g in games:
+            trial = keep + [g]
+            if len({day(x) for x in trial}) * self.GROUP_H + len(trial) * self.ROW_H > box.h - HEADER_H + 10:
+                break
+            keep = trial
+        live = sum(g["state"] == "in" for g in keep)
+        inner = self.header(c, box, ctx.slot.get("title", "Your Games"), f"{live} live" if live else None)
+        y = inner.y - 6
+        last = None
+        for g in sorted(keep, key=lambda g: (day(g), g["start"])):
+            d = day(g)
+            if d != last:
+                label = ("Today" if d == ctx.now.date() else "Tomorrow" if d == ctx.now.date() + timedelta(days=1)
+                         else f"{d.strftime('%A')}, {d.strftime('%b')} {d.day}")
+                c.text(inner.x, y + 17, label, "footnote_strong")
+                y += self.GROUP_H
+                last = d
+            self._game_row(c, inner, y + 21, g, ctx, day=False)
+            y += self.ROW_H
+
+    def _game_row(self, c: Canvas, box: Box, bl: int, g: dict, ctx, *, day: bool = True) -> None:
+        text, live = self._status(g, ctx, day=day)
         feed = live and self._feed(g, ctx)
         if feed:  # the device draws the clock: a black capsule while live, "Final" when it's over
             sample = self.CLOCK_SAMPLE.get(g["league"], "End of 4th")
@@ -271,68 +355,7 @@ class Sports(Module):
             if i == 0:
                 x += 4 + c.text(x + 4, bl, "@", "footnote") + 4
 
-    def _scores(self, c: Canvas, box: Box, data, ctx) -> None:
-        """Today's games league by league, in aligned columns."""
-        boards = self._boards(data, ctx)
-        live = sum(g["state"] == "in" for _, games in boards for g in games)
-        inner = self.header(c, box, ctx.slot.get("title", "Today" if box.w < 260 else "Today's Games"),
-                            f"{live} live" if live else None)
-        row_h, head_h = 21, 22
-        budget = inner.h - len(boards) * head_h
-        rows_each = max(1, budget // row_h // max(1, len(boards)))
-        y = inner.y - 4
-        for lg, games in boards:
-            if y + head_h + row_h > inner.b + 6:
-                break
-            c.text(inner.x, y + 14, LEAGUES[lg][1], "footnote_strong")
-            y += head_h
-            shown = games if len(games) <= rows_each else games[: rows_each - 1]
-            for g in shown:
-                bl = y + 13
-                a, h = g["away"], g["home"]
-                text, is_live = self._status(g, ctx)
-                feed = is_live and self._feed(g, ctx)
-                if g["state"] == "pre":
-                    c.text(inner.x, bl, f"{a['abbr']} @ {h['abbr']}", "subhead")
-                else:
-                    for i, (side, t) in enumerate((("away", a), ("home", h))):
-                        win = bool(t.get("winner")) if g["state"] == "post" else False
-                        cx = inner.x + i * 70
-                        aw = c.text(cx, bl, t["abbr"], "subhead_strong" if win else "subhead")
-                        if feed:
-                            bx = max(cx + aw + 3, cx + 58 - c.measure("888", "num") - 1)
-                            cap = c.cap_height("num")
-                            ctx.live.text(Box(bx, bl - cap - 2, cx + 58 - bx, cap + 4), bl, "num", "{$}",
-                                          source=f"g:{g['id']}:{side}", value=str(t.get("score") or "0"),
-                                          align="right", chars="0123456789")
-                        else:
-                            c.text(cx + 58, bl, str(t.get("score") or "0"), "num_strong" if win else "num",
-                                   anchor="rs")
-                room = max(0, inner.r - inner.x - 136)
-                st = "footnote_strong" if is_live else "footnote"
-                if c.measure(text, st) > room and " " in text:
-                    text = text.split()[-1]  # "13:34 3rd" -> "3rd"
-                if feed:
-                    cap = c.cap_height(st)
-                    ctx.live.text(Box(inner.r - room, bl - cap - 3, room, cap + 7), bl, st, "{$}",
-                                  source=f"g:{g['id']}:status", value=text, alt_style="footnote", align="right")
-                else:
-                    c.text(inner.r, bl, text, st, anchor="rs", max_width=room)
-                y += row_h
-            if len(shown) < len(games):
-                c.text(inner.x, y + 13, f"{len(games) - len(shown)} more", "footnote")
-                y += row_h
-            y += 4
-
     def _headlines(self, c: Canvas, box: Box, data, ctx) -> None:
-        inner = self.header(c, box, "Sports")
-        y = inner.y - 4
-        for h in data["headlines"]:
-            lines = c.wrap(h["headline"], "subhead_strong", inner.w - 46, max_lines=2)
-            need = 19 * len(lines) + 10
-            if y + need > inner.b + 6:
-                break
-            c.text(inner.x, y + 15, h["league"], "footnote_strong")
-            for i, ln in enumerate(lines):
-                c.text(inner.x + 46, y + 15 + i * 19, ln, "subhead_strong")
-            y += need
+        """Your teams' news, the most important teams first."""
+        inner = self.header(c, box, ctx.slot.get("title", "Your Teams"))
+        draw_list(c, Box(inner.x, inner.y - 6, inner.w, inner.h + 6), data.get("headlines") or [], ctx)

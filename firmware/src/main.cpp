@@ -20,6 +20,7 @@
 #include "board.h"
 #include "config.h"
 #include "net.h"
+#include "ota.h"
 #include "payload.h"
 #include "render.h"
 #if __has_include("secrets.h")
@@ -42,9 +43,10 @@ static bool keyOk = false;
 static String etag;
 
 RTC_DATA_ATTR static int rtcPage = 0;  // survives deep sleep (battery mode)
+RTC_DATA_ATTR static time_t lastFirmwareCheck = 0;
 
 static int page = 0;
-static uint32_t lastCheckMs = 0, lastCtaMs = 0, lastLiveMs = 0, pageChangedMs = 0, lastClimateMs = 0, lastBatteryMs = 0;
+static uint32_t lastCheckMs = 0, lastCtaMs = 0, lastPosMs = 0, lastLiveMs = 0, pageChangedMs = 0, lastClimateMs = 0, lastBatteryMs = 0;
 static time_t lastFullRefresh = 0;
 static int lastMinute = -1;
 static bool wasQuiet = false;
@@ -163,6 +165,13 @@ static void updateContext() {
     return nullptr;
   };
   ctx.value = [](const String& key) -> const LiveValue* { return live::lookup(key, time(nullptr)); };
+  ctx.positions = [](uint32_t& stamp) -> const std::vector<TrainPos>* { return trains::lookup(time(nullptr), stamp); };
+}
+
+// Without a live API the device asks CTA itself for the trains on its maps.
+static bool pollPositions() {
+  lastPosMs = millis();
+  return trains::poll(payload->settings.posKey, payload->settings.posRoutes);
 }
 
 static void readSensors(bool force) {
@@ -207,6 +216,16 @@ static void showPage(bool full, bool autoFull = false) {
   if (full) panelFull();
   else panelPartial();
   liveDirty = false;
+  ota::confirm();  // a fresh over-the-air update has drawn a page: keep it
+}
+
+// Hourly: install a newer firmware build if one has been published (see ota.h).
+static void checkFirmware() {
+  if (!payload || !payload->settings.firmwareUrl.length() || !net::connected() || !net::timeValid()) return;
+  time_t now = time(nullptr);
+  if (lastFirmwareCheck && now - lastFirmwareCheck < 3600) return;
+  lastFirmwareCheck = now;
+  Serial.printf("[ota] %s\n", ota::update(payload->settings.firmwareUrl, displayKey).c_str());
 }
 
 // Re-evaluate live widgets; partial-refresh only if something visibly changed.
@@ -351,6 +370,7 @@ static void onButton(board::Button b) {
     lastCtaMs = 0;
     if (hasLiveApi()) pollLive();
     else if (payload->settings.ctaKey.length()) cta::poll(payload->settings.ctaKey, payload->settings.ctaMapIds);
+    if (!hasLiveApi() && payload->settings.posKey.length()) lastPosMs = 0;  // the map page polls when shown
     if (!checkForUpdate(true)) showPage(true);
   }
 }
@@ -359,7 +379,7 @@ static void onButton(board::Button b) {
 void setup() {
   Serial.begin(115200);
   delay(50);
-  Serial.printf("\n\n=== Kitchen Display %s ===\n", FW_VERSION);
+  Serial.printf("\n\n=== Kitchen Display %s, build %lu ===\n", FW_VERSION, (unsigned long)FW_BUILD);
   board::begin();
   keyOk = parseKey(DISPLAY_KEY_HEX);
 
@@ -421,6 +441,7 @@ void setup() {
                  online ? host.substring(0, 60) : "Hold the green button 5 s to set up Wi-Fi.",
                  "It will appear here automatically.");
   }
+  checkFirmware();
   lastCheckMs = millis();
   pageChangedMs = millis();
 
@@ -444,9 +465,10 @@ void loop() {
   if (!quiet && millis() - lastCheckMs > checkMs) {
     lastCheckMs = millis();
     checkForUpdate(false);
+    checkFirmware();
   }
 
-  if (!quiet && hasLiveApi() && (pageUses("live") || pageUses("cta")) &&
+  if (!quiet && hasLiveApi() && (pageUses("live") || pageUses("cta") || pageUses("pos")) &&
       (millis() - lastLiveMs > payload->settings.livePollSeconds * 1000UL || !lastLiveMs)) {
     if (pollLive()) liveDirty = true;
   }
@@ -456,6 +478,10 @@ void loop() {
       (millis() - lastCtaMs > payload->settings.ctaPollSeconds * 1000UL || !lastCtaMs)) {
     lastCtaMs = millis();
     if (cta::poll(payload->settings.ctaKey, payload->settings.ctaMapIds)) liveDirty = true;
+  }
+  if (!quiet && payload && !hasLiveApi() && payload->settings.posKey.length() && pageUses("pos") &&
+      (millis() - lastPosMs > payload->settings.posPollSeconds * 1000UL || !lastPosMs)) {
+    if (pollPositions()) liveDirty = true;
   }
 
   if (payload && page != 0 && millis() - pageChangedMs > payload->settings.pageTimeoutSeconds * 1000UL) {

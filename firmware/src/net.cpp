@@ -54,6 +54,16 @@ class BufferSink : public Stream {
 
 uint32_t lastReconnect = 0;
 
+// Big JSON documents (train positions) go to PSRAM.
+struct SpiRamAllocator : ArduinoJson::Allocator {
+  void* allocate(size_t n) override { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+  void deallocate(void* p) override { heap_caps_free(p); }
+  void* reallocate(void* p, size_t n) override {
+    return heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  }
+};
+SpiRamAllocator spiram;
+
 }  // namespace
 
 namespace net {
@@ -244,6 +254,99 @@ const std::vector<uint32_t>* lookup(const String& key, time_t now) {
 
 }  // namespace cta
 
+// ------------------------------------------------------------- train positions
+namespace trains {
+
+static std::vector<TrainPos> positions;
+static uint32_t lastOkEpoch = 0;
+
+// "41.87389" -> 4187389 (1e-5 degrees), exactly, without floating point.
+static bool parseE5(const char* s, int32_t& out) {
+  if (!s || !*s) return false;
+  bool neg = *s == '-';
+  if (neg || *s == '+') s++;
+  int64_t v = 0;
+  int frac = -1;
+  for (; *s; s++) {
+    if (*s == '.' && frac < 0) { frac = 0; continue; }
+    if (*s < '0' || *s > '9') return false;
+    if (frac >= 5) continue;  // finer than 1e-5: dropped
+    v = v * 10 + (*s - '0');
+    if (frac >= 0) frac++;
+  }
+  for (frac = frac < 0 ? 0 : frac; frac < 5; frac++) v *= 10;
+  out = (int32_t)(neg ? -v : v);
+  return true;
+}
+
+// A plausible train position; one without a GPS fix reports 0, 0 (in_chicago() in kitchen/live.py).
+static bool inChicago(int32_t lat, int32_t lon) {
+  return lat > 4150000 && lat < 4230000 && lon > -8810000 && lon < -8740000;
+}
+
+static void addTrain(std::vector<TrainPos>& out, JsonObjectConst t, int route) {
+  TrainPos p;
+  if (!parseE5(t["lat"] | "", p.lat) || !parseE5(t["lon"] | "", p.lon) || !inChicago(p.lat, p.lon)) return;
+  p.heading = (int16_t)(atoi(t["heading"] | "0") % 360);
+  p.route = (int8_t)route;
+  out.push_back(p);
+}
+
+bool poll(const String& apiKey, const String& routes) {
+  if (apiKey.isEmpty() || routes.isEmpty()) return false;
+  Download d;
+  String url = "https://lapi.transitchicago.com/api/1.0/ttpositions.aspx?outputType=JSON&key=" + apiKey +
+               "&rt=" + routes;
+  if (net::get(url, "", d, 256 * 1024) != FetchResult::Ok) {
+    Serial.printf("[trains] %s\n", d.error.c_str());
+    return false;
+  }
+  JsonDocument filter;
+  filter["ctatt"]["errCd"] = true;
+  filter["ctatt"]["route"][0]["@name"] = true;
+  filter["ctatt"]["route"][0]["train"] = true;  // a list, or one train on its own
+  JsonDocument doc(&spiram);
+  DeserializationError e = deserializeJson(doc, (const char*)d.data, d.len, DeserializationOption::Filter(filter));
+  heap_caps_free(d.data);
+  if (e) { Serial.printf("[trains] parse: %s\n", e.c_str()); return false; }
+  const char* err = doc["ctatt"]["errCd"] | "0";
+  if (strcmp(err, "0") != 0) { Serial.printf("[trains] api error %s\n", err); return false; }
+  std::vector<TrainPos> next;
+  JsonVariantConst rs = doc["ctatt"]["route"];
+  auto route = [&](JsonObjectConst r) {
+    int ri = routeIndex(r["@name"] | "");
+    if (ri < 0) return;
+    JsonVariantConst tr = r["train"];
+    if (tr.is<JsonArrayConst>()) for (JsonObjectConst t : tr.as<JsonArrayConst>()) addTrain(next, t, ri);
+    else if (tr.is<JsonObjectConst>()) addTrain(next, tr.as<JsonObjectConst>(), ri);
+  };
+  if (rs.is<JsonArrayConst>()) for (JsonObjectConst r : rs.as<JsonArrayConst>()) route(r);
+  else if (rs.is<JsonObjectConst>()) route(rs.as<JsonObjectConst>());
+  positions.swap(next);
+  lastOkEpoch = time(nullptr);
+  Serial.printf("[trains] %u positions\n", (unsigned)positions.size());
+  return true;
+}
+
+void store(JsonArrayConst pos) {
+  std::vector<TrainPos> next;
+  next.reserve(pos.size());
+  for (JsonArrayConst a : pos) {
+    TrainPos p{a[0].as<int32_t>(), a[1].as<int32_t>(), (int16_t)(a[2] | 0), (int8_t)routeIndex(a[3] | "")};
+    if (p.route >= 0) next.push_back(p);
+  }
+  positions.swap(next);
+  lastOkEpoch = time(nullptr);
+}
+
+const std::vector<TrainPos>* lookup(time_t now, uint32_t& stamp) {
+  if (!lastOkEpoch || now - (time_t)lastOkEpoch >= (time_t)POS_MAX_AGE_S) return nullptr;  // the build's
+  stamp = lastOkEpoch;
+  return &positions;
+}
+
+}  // namespace trains
+
 // ------------------------------------------------------------------- live API
 namespace live {
 
@@ -257,7 +360,7 @@ bool poll(const String& url, const String& token, const String& body) {
     Serial.printf("[live] %s\n", d.error.c_str());
     return false;
   }
-  JsonDocument doc;
+  JsonDocument doc(&spiram);  // with train positions it can run to tens of kB
   DeserializationError e = deserializeJson(doc, (const char*)d.data, d.len);
   heap_caps_free(d.data);
   if (e) { Serial.printf("[live] parse: %s\n", e.c_str()); return false; }
@@ -272,7 +375,9 @@ bool poll(const String& url, const String& token, const String& body) {
   values.swap(next);
   lastOkEpoch = time(nullptr);
   if (doc["cta"].is<JsonObject>()) cta::store(doc["cta"].as<JsonObjectConst>());
-  Serial.printf("[live] %u values%s\n", (unsigned)values.size(), doc["cta"].is<JsonObject>() ? " + trains" : "");
+  if (doc["pos"].is<JsonArray>()) trains::store(doc["pos"].as<JsonArrayConst>());
+  Serial.printf("[live] %u values%s%s\n", (unsigned)values.size(), doc["cta"].is<JsonObject>() ? " + arrivals" : "",
+                doc["pos"].is<JsonArray>() ? " + positions" : "");
   return true;
 }
 

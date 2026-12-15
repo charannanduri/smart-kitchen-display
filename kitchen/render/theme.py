@@ -80,31 +80,35 @@ def sans(size: int, weight: int = 400, **kw) -> Style:
 
 # ---------------------------------------------------------------------------
 # The type ramp, after Apple's text styles, scaled for a 7.5" 800x480 panel
-# read from across a kitchen. Weights are a touch heavier than on a phone so
-# strokes survive 1-bit rendering.
+# read from across a kitchen. Nothing is smaller than 15 px (MIN_SIZE): smaller
+# text can't be read from across the room. Weights are a touch heavier than on a
+# phone so strokes survive 1-bit rendering.
 # ---------------------------------------------------------------------------
+MIN_SIZE = 15
+
 STYLES: dict[str, Style] = {
     "large_title": sans(34, 700),
     "title1": sans(28, 700),
     "title2": sans(22, 700),
     "title3": sans(20, 620),
-    "headline": sans(17, 650),
-    "body": sans(17, 460),
-    "callout": sans(16, 460),
-    "callout_strong": sans(16, 640),
-    "subhead": sans(15, 470),
-    "subhead_strong": sans(15, 640),
-    "footnote": sans(13, 520),
-    "footnote_strong": sans(13, 680),
-    "caption": sans(12, 700),
+    "headline": sans(18, 650),
+    "body": sans(18, 460),
+    "callout": sans(17, 460),
+    "callout_strong": sans(17, 640),
+    "subhead": sans(16, 470),
+    "subhead_strong": sans(16, 640),
+    "footnote": sans(15, 500),
+    "footnote_strong": sans(15, 660),
+    "caption": sans(15, 680),
     # numbers
     "temp_hero": sans(68, 330),
     "temp_lg": sans(40, 380),
     "value": sans(22, 650, tabular=True),
-    "value_sm": sans(17, 640, tabular=True),
-    "num": sans(15, 500, tabular=True),
-    "num_strong": sans(15, 660, tabular=True),
+    "value_sm": sans(18, 640, tabular=True),
+    "num": sans(16, 500, tabular=True),
+    "num_strong": sans(16, 660, tabular=True),
 }
+assert all(s.size >= MIN_SIZE for s in STYLES.values())
 
 
 def clock_style(size: int) -> Style:

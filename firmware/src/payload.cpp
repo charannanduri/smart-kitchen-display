@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <esp_heap_caps.h>
 #include <mbedtls/gcm.h>
+#include <strings.h>
 
 namespace {
 
@@ -24,6 +25,15 @@ uint8_t* bigAlloc(size_t n) {
 uint32_t atLeast(uint32_t v, uint32_t lo) { return v < lo ? lo : v; }
 
 }  // namespace
+
+const char* const ROUTES[ROUTE_COUNT] = {"Red", "Blue", "Brn", "G", "Org", "P", "Pink", "Y"};
+
+int routeIndex(const char* code) {
+  if (!code) return -1;
+  for (int i = 0; i < ROUTE_COUNT; i++)
+    if (strcasecmp(code, ROUTES[i]) == 0) return i;
+  return -1;
+}
 
 const Glyph* Font::find(uint32_t cp) const {
   auto it = std::lower_bound(glyphs.begin(), glyphs.end(), cp, [](const Glyph& g, uint32_t c) { return g.cp < c; });
@@ -106,11 +116,22 @@ bool Payload::load(uint8_t* data, size_t len, const uint8_t key[32], String& err
   s.pageTimeoutSeconds = m["timeout"] | 600;
   s.battery = strcmp(m["power"] | "plugged", "battery") == 0;
   s.wakeMinutes = m["wake"] | 30;
+  s.firmwareUrl = (const char*)(m["fw"] | "");
   JsonObject cta = m["prov"]["cta"];
   if (!cta.isNull()) {
     s.ctaKey = (const char*)(cta["key"] | "");
     s.ctaPollSeconds = atLeast(cta["poll"] | 60, 30);
     for (JsonVariant id : cta["mapids"].as<JsonArray>()) s.ctaMapIds.push_back(id.as<const char*>());
+  }
+  JsonObject pos = m["prov"]["pos"];
+  if (!pos.isNull()) {
+    s.posKey = (const char*)(pos["key"] | "");
+    s.posPollSeconds = atLeast(pos["poll"] | 60, 30);
+    for (JsonVariant r : pos["rt"].as<JsonArray>()) {
+      if (routeIndex(r.as<const char*>()) < 0) continue;
+      if (s.posRoutes.length()) s.posRoutes += ",";
+      s.posRoutes += r.as<const char*>();
+    }
   }
   JsonObject live = m["prov"]["live"];
   if (!live.isNull()) {
@@ -163,6 +184,7 @@ bool Payload::load(uint8_t* data, size_t len, const uint8_t key[32], String& err
         w.font = font(wo["f"] | "");
         w.tpl = wo["tpl"] | "";
         if (!w.font) continue;
+        for (JsonArray s : wo["at"].as<JsonArray>()) w.steps.push_back({s[0].as<uint32_t>(), s[1] | ""});
         JsonObject src = wo["src"];
         if (!src.isNull()) {  // a live value: {$} in the template
           w.srcProvider = (const char*)(src["p"] | "");
@@ -199,6 +221,39 @@ bool Payload::load(uint8_t* data, size_t len, const uint8_t key[32], String& err
           if (off + n <= blobLen) w.frames.push_back({off, n});
         }
         if (w.frames.empty()) continue;
+      } else if (strcmp(t, "map") == 0) {
+        w.type = WidgetType::Map;
+        w.srcProvider = (const char*)(wo["src"]["p"] | "pos");
+        uint32_t bgOff = wo["bg"][0], bgLen = wo["bg"][1];
+        if (w.w <= 0 || w.h <= 0 || bgOff + bgLen > blobLen || bgLen < (uint32_t)((w.w + 7) / 8) * w.h) continue;
+        w.bgOff = bgOff;
+        JsonArray cl = wo["clip"];
+        w.clipX = cl[0]; w.clipY = cl[1]; w.clipW = cl[2]; w.clipH = cl[3]; w.clipR = cl[4];
+        JsonArray pj = wo["prj"];
+        w.lat0 = pj[0].as<int32_t>(); w.lon0 = pj[1].as<int32_t>(); w.sx = pj[2].as<int32_t>(); w.sy = pj[3].as<int32_t>();
+        JsonObject mk = wo["mk"];
+        if (!mk.isNull()) {
+          uint32_t plane = (uint32_t)mk["h"].as<int>() * (((uint32_t)mk["w"].as<int>() + 7) / 8);
+          uint32_t off = mk["o"];
+          if (off + 2 * 16 * plane <= blobLen) {
+            w.mkW = mk["w"]; w.mkH = mk["h"]; w.mkAx = mk["ax"]; w.mkAy = mk["ay"]; w.mkOff = off;
+          }
+        }
+        w.font = font(wo["f"] | "");  // marker labels (none: no letters)
+        for (JsonArray r : wo["rts"].as<JsonArray>()) {
+          int ri = routeIndex(r[0] | "");
+          if (ri >= 0) w.routes.push_back({(int8_t)ri, r[1] | "", (int16_t)(r[2] | 0), (int16_t)(r[3] | 0)});
+        }
+        for (JsonArray o : wo["ov"].as<JsonArray>()) {
+          MapOverlay ov{o[0], o[1], o[2], o[3], o[4]};
+          bool inside = ov.x >= w.x && ov.y >= w.y && ov.x + ov.w <= w.x + w.w && ov.y + ov.h <= w.y + w.h;
+          if (inside && ov.off + (uint32_t)((ov.w + 7) / 8) * ov.h <= blobLen) w.overlays.push_back(ov);
+        }
+        for (JsonArray a : wo["pos"].as<JsonArray>()) {
+          TrainPos tp{a[0].as<int32_t>(), a[1].as<int32_t>(), (int16_t)(a[2] | 0), (int8_t)routeIndex(a[3] | "")};
+          if (tp.route >= 0) w.positions.push_back(tp);
+        }
+        w.seen = wo["seen"] | 0;
       } else {
         continue;  // unknown widget type from a newer server: ignore gracefully
       }

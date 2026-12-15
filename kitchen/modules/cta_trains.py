@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime
+
+from pydantic import field_validator
 
 from kitchen import Box, Canvas, Module, SetupNeeded, fetch, register
 from kitchen.module import miles
@@ -25,6 +28,7 @@ class CTATrains(Module):
 
     ttl = 60
     icon = "tram"
+    private = True
     max_stale = 1800
 
     class Options(Module.Options):
@@ -37,8 +41,18 @@ class CTATrains(Module):
         max_rows: int = 3
         poll_seconds: int = 60                 # device-side refresh
 
+        @field_validator("stations", mode="before")
+        @classmethod
+        def _split(cls, v):  # from a secret: "40380,41320"
+            return [s.strip() for s in v.split(",") if s.strip()] if isinstance(v, str) else v
+
     async def _stations(self, ctx) -> list[dict]:
-        rows = await fetch.get_json(ctx.http, STOPS_URL)
+        memo, today = ctx.memo, ctx.now.date().toordinal()
+        if not memo.get("stops") or today - memo.get("stops_day", 0) >= 7:  # stations rarely move
+            keep = ("map_id", "station_name", "station_descriptive_name", "location")
+            stops = [{k: r.get(k) for k in keep} for r in await fetch.get_json(ctx.http, STOPS_URL)]
+            memo.update(stops=stops, stops_day=today)
+        rows = memo["stops"]
         by_map: dict[str, dict] = {}
         for r in rows:
             m = by_map.setdefault(r["map_id"], {"map_id": r["map_id"], "name": r["station_name"],
@@ -75,10 +89,12 @@ class CTATrains(Module):
                 return self.demo(ctx)
             raise SetupNeeded("Add your CTA Train Tracker key as the CTA_TRAIN_KEY secret.")
         stations = await self._stations(ctx)
+        for k, st in enumerate(stations):
+            st["order"] = k  # as listed (or nearest first)
         rows: dict[tuple, dict] = {}
-        for st in stations:
-            data = await fetch.get_json(ctx.http, ARRIVALS_URL, params={
-                "key": key, "mapid": st["map_id"], "max": 40, "outputType": "JSON"})
+        replies = await asyncio.gather(*(fetch.get_json(ctx.http, ARRIVALS_URL, params={
+            "key": key, "mapid": st["map_id"], "max": 40, "outputType": "JSON"}) for st in stations))
+        for st, data in zip(stations, replies):
             tt = data.get("ctatt", {})
             if tt.get("errCd") not in ("0", 0, None):
                 raise RuntimeError(f"CTA error {tt.get('errCd')}: {tt.get('errNm')}")
@@ -88,7 +104,7 @@ class CTATrains(Module):
                 t = datetime.fromisoformat(e["arrT"]).replace(tzinfo=ctx.tz)
                 r = rows.setdefault((st["map_id"], e["stpId"], e["rt"]), {
                     "map": st["map_id"], "stp": e["stpId"], "rt": e["rt"], "station": st["name"],
-                    "dest": e["destNm"], "dist": st["dist"], "walk": self._walk(st), "times": [], "sched": []})
+                    "dest": e["destNm"], "dist": st["order"], "walk": self._walk(st), "times": [], "sched": []})
                 r["times"].append(int(t.timestamp()))
                 if e.get("isSch") == "1":
                     r["sched"].append(int(t.timestamp()))
@@ -115,6 +131,19 @@ class CTATrains(Module):
         n = min(len(data["rows"]), self.options.max_rows)
         return (HEADER_H + self.ROW_H * min(n, 2) - 6, HEADER_H + self.ROW_H * n - 6)
 
+    @staticmethod
+    def _pick(rows: list[dict], n: int) -> list[dict]:
+        """n rows: every station and line gets its soonest train before any gets a second."""
+        groups: dict[tuple, list[dict]] = {}
+        for r in rows:
+            groups.setdefault((r["map"], r["rt"]), []).append(r)
+        for g in groups.values():
+            g.sort(key=lambda r: min(r["times"]))
+        out = []
+        for k in range(max(map(len, groups.values()), default=0)):
+            out += [g[k] for g in groups.values() if k < len(g)]
+        return out[:n]
+
     def render(self, c: Canvas, box: Box, data, ctx) -> None:
         rows, stations = data["rows"], data["stations"]
         single = len({r["station"] for r in rows}) <= 1
@@ -130,7 +159,7 @@ class CTATrains(Module):
         badge_w = c.measure("Purple", "caption") + 18
         cd_w = 132
         y = inner.y - 6
-        for r in rows[:n]:
+        for r in self._pick(rows, n):
             bl = y + 21
             _, name, _ = LINES.get(r["rt"], (r["rt"], r["rt"], ""))
             c.badge(inner.x, bl - 1, name, "caption", min_w=badge_w)

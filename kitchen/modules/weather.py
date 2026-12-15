@@ -4,7 +4,7 @@ import asyncio
 from datetime import datetime, timedelta
 
 from kitchen import Box, Canvas, Module, fetch, register
-from kitchen.module import hm, hour_label
+from kitchen.module import hm, hour_label, when
 from kitchen.render import icons
 from kitchen.render.canvas import INK, PAPER
 from kitchen.render.components import CHIP_H, chip, chip_width
@@ -84,7 +84,7 @@ TILES = {
     "sun": ("sunset", "Sunset"), "air": ("cloud", "Air Quality"), "visibility": ("cloud", "Visibility"),
     "pressure": (None, "Pressure"),
 }
-NOTE_LINE = 20
+NOTE_LINE = 21
 
 
 @register("weather")
@@ -110,6 +110,7 @@ class Weather(Module):
         uv_from: int = 6                         # show a UV chip from this index (daytime)
         wear: bool = True                        # what-to-wear advice under current conditions...
         wear_hours: str = "05:00-11:00"          # ...at these times
+        tomorrow_hours: str = "18:00-23:59"      # ...and for tomorrow, at these
 
     async def fetch(self, ctx):
         loc, units = ctx.location, ctx.app.display.units
@@ -123,7 +124,7 @@ class Weather(Module):
                       "is_day,uv_index,wind_gusts_10m",
             "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,"
                      "precipitation_sum,snowfall_sum,sunrise,sunset,uv_index_max,daylight_duration",
-            "forecast_days": 8, "forecast_hours": 30,
+            "forecast_days": 8, "forecast_hours": 72,  # enough for tomorrow, from tonight's last steps
             "temperature_unit": "fahrenheit" if imperial else "celsius",
             "wind_speed_unit": "mph" if imperial else "kmh",
             "precipitation_unit": "inch" if imperial else "mm",
@@ -154,31 +155,72 @@ class Weather(Module):
         key = now.strftime("%Y-%m-%dT%H:00")
         return [i for i, t in enumerate(h["time"]) if t >= key]
 
-    def summary(self, d, now: datetime) -> str | None:
-        """One sentence about what's coming, like Apple Weather's: 'Rain likely around 3 PM.'"""
+    @staticmethod
+    def _day(d, day) -> int | None:
+        """Index of a date in the daily forecast."""
+        try:
+            return d["daily"]["time"].index(day.isoformat())
+        except ValueError:
+            return None
+
+    def _falling(self, d, now: datetime, observed: bool) -> str | None:
+        """What's falling at `now`: the observation at build time, later the forecast for that hour."""
+        if observed:
+            return _kind(d["current"]["weather_code"])
+        idx = self._hours(d, now)
+        return _kind(d["hourly"]["weather_code"][idx[0]]) if idx and self._wet(d, idx[0]) else None
+
+    @staticmethod
+    def _wet(d, i: int) -> bool:
+        h = d["hourly"]
+        p = h["precipitation_probability"][i] or 0
+        return p >= 50 or (_kind(h["weather_code"][i]) is not None and p >= 35)
+
+    def outlook(self, d, now: datetime, observed: bool = True) -> str | None:
+        """One sentence about what's next, like Apple Weather's: 'Rain likely around 3 PM.'
+        Never about what's already past; in the evening, about tomorrow."""
         h, daily = d["hourly"], d["daily"]
-        idx = self._hours(d, now)[:12]
-        prob = lambda i: h["precipitation_probability"][i] or 0
-        wet = lambda i: prob(i) >= 50 or (_kind(h["weather_code"][i]) is not None and prob(i) >= 35)
-        falling = _kind(d["current"]["weather_code"])
+        idx = self._hours(d, now)[:13]
+        if not idx:
+            return None
+        at = lambda i: datetime.fromisoformat(h["time"][i])
+        falling = self._falling(d, now, observed)
         if falling:
             for i in idx[1:]:
-                if not wet(i):
-                    return f"{falling.capitalize()} ending around {hour_label(datetime.fromisoformat(h['time'][i]))}."
+                if not self._wet(d, i):
+                    return f"{falling.capitalize()} ending {when(at(i), now)}."
             return f"{falling.capitalize()} continuing for the next several hours."
-        for n, i in enumerate(idx):
-            if wet(i):
-                what = _kind(h["weather_code"][i]) or ("snow" if (h["temperature_2m"][i] or 40) <= 32 else "rain")
-                if n <= 1:
-                    return f"{what.capitalize()} starting soon."
-                return f"{what.capitalize()} likely around {hour_label(datetime.fromisoformat(h['time'][i]))}."
-        hi0, hi1 = daily["temperature_2m_max"][0], daily["temperature_2m_max"][1]
+        for n, i in enumerate(idx[:12]):
+            if self._wet(d, i):
+                what = self._what(d, i).capitalize()
+                return f"{what} starting soon." if n <= 1 else f"{what} likely {when(at(i), now)}."
+        k = self._day(d, now.date())
+        if k is None or k + 1 >= len(daily["time"]):
+            return None
+        hi0, hi1 = daily["temperature_2m_max"][k], daily["temperature_2m_max"][k + 1]
         if hi0 is not None and hi1 is not None:
             if hi1 - hi0 <= -10:
                 return f"Much colder tomorrow, with a high of {_t(hi1)}."
             if hi1 - hi0 >= 10:
                 return f"Warmer tomorrow, with a high of {_t(hi1)}."
-        return None
+        if 12 <= now.hour < 17:  # afternoon: tonight at a glance
+            night = [i for i in self._hours(d, now) if now.date().isoformat() + "T18" <= h["time"][i]
+                     < (now.date() + timedelta(days=1)).isoformat() + "T07"]
+            temps = [h["temperature_2m"][i] for i in night if h["temperature_2m"][i] is not None]
+            if night and temps:
+                sky = WMO.get(int(h["weather_code"][night[min(4, len(night) - 1)]] or 0), "").lower()
+                return f"Tonight: {sky}, low of {_t(min(temps))}." if sky else f"Low of {_t(min(temps))} tonight."
+        if now.hour < 17 or hi1 is None:
+            return None
+        # evening: tomorrow at a glance
+        tomorrow = now.date() + timedelta(days=1)
+        wet = [i for i, t in enumerate(h["time"]) if t.startswith(tomorrow.isoformat())
+               and 6 <= int(t[11:13]) <= 21 and self._wet(d, i)]
+        if wet:
+            hr = int(h["time"][wet[0]][11:13])
+            part = "in the morning" if hr < 12 else "in the afternoon" if hr < 17 else "in the evening"
+            return f"Tomorrow: {self._what(d, wet[0])} likely {part}, high of {_t(hi1)}."
+        return f"Tomorrow: {WMO.get(int(daily['weather_code'][k + 1] or 0), 'high').lower()}, high of {_t(hi1)}."
 
     @property
     def _imperial(self) -> bool:
@@ -189,10 +231,10 @@ class Weather(Module):
         return _kind(h["weather_code"][i]) or ("snow" if _f(h["temperature_2m"][i] or 40, self._imperial) <= 32
                                                else "rain")
 
-    def precip(self, d, now: datetime, short: bool = False) -> str:
+    def precip(self, d, now: datetime, short: bool = False, observed: bool = True) -> str:
         """Precipitation line: 'Snow 60% at 8 PM', '10% chance of rain' (short: 'Rain 10%'), 'Snow now'."""
         h = d["hourly"]
-        falling = _kind(d["current"]["weather_code"])
+        falling = self._falling(d, now, observed)
         if falling:
             return f"{falling.capitalize()} now"
         idx = self._hours(d, now)[:12]
@@ -205,61 +247,91 @@ class Weather(Module):
             return f"{what} {p}% at {hour_label(datetime.fromisoformat(h['time'][best]))}"
         return f"{what} {p}%" if short else f"{p}% chance of {what.lower()}"
 
-    def wear(self, d, now: datetime) -> list[str]:
-        """What to wear today, most important first: the layer, then umbrella/boots, then the rest."""
+    # coldest feels-like (°F) for each piece of advice
+    WEAR = [(5, "Bundle up in a heavy coat, hat, gloves and a scarf."), (20, "Wear a winter coat, hat and gloves."),
+            (32, "Wear a warm coat and gloves."), (45, "Wear a warm jacket."),
+            (58, "A light jacket or sweater should do."), (70, "Long sleeves or a light layer."),
+            (82, "T-shirt weather."), (999, "Shorts weather; stay cool.")]
+
+    def wear(self, d, now: datetime, observed: bool = True, tomorrow: bool = False) -> list[str]:
+        """What to wear today (or tomorrow, from 7 AM), most important first: the layer, then
+        umbrella or boots, then the rest."""
         imp = self._imperial
-        h, daily = d["hourly"], d["daily"]
-        hrs = self._hours(d, now)
-        day = [i for i in hrs if (t := datetime.fromisoformat(h["time"][i])).date() == now.date() and t.hour < 21]
-        idx = day if len(day) >= 3 else hrs[:10]
+        h = d["hourly"]
+        day = now.date() + timedelta(days=1 if tomorrow else 0)
+        hours = [i for i, t in enumerate(h["time"]) if t.startswith(day.isoformat()) and int(t[11:13]) < 21
+                 and (not tomorrow or int(t[11:13]) >= 7)]
+        if not tomorrow:
+            hrs = self._hours(d, now)
+            hours = [i for i in hours if i in set(hrs)]
+            if len(hours) < 3:
+                hours = hrs[:10]
         src = h.get("apparent_temperature") or h["temperature_2m"]
-        feels = [src[i] for i in idx if src[i] is not None]
+        feels = [src[i] for i in hours if src[i] is not None]
         if not feels:
             return []
         lo, hi = min(feels), max(feels)
         lf, hf = _f(lo, imp), _f(hi, imp)
-        if lf <= 5:
-            base = "Bundle up: heavy coat, hat, gloves and a scarf."
-        elif lf <= 20:
-            base = "Wear a winter coat, hat and gloves."
-        elif lf <= 32:
-            base = "Wear a warm coat and gloves."
-        elif lf <= 45:
-            base = "Wear a warm jacket."
-        elif lf <= 58:
-            base = "A light jacket or sweater should do."
-        elif lf <= 70:
-            base = "Long sleeves or a light layer."
-        elif lf <= 82:
-            base = "T-shirt weather."
-        else:
-            base = "Shorts weather; stay cool."
-        out = [base]
-        falling = _kind(d["current"]["weather_code"])
-        wet = [i for i in idx if (h["precipitation_probability"][i] or 0) >= 40]
+        base = next(s for limit, s in self.WEAR if lf <= limit)
+        out = [f"Tomorrow: {base[0].lower()}{base[1:]}" if tomorrow else base]
+        falling = None if tomorrow else self._falling(d, now, observed)
+        wet = [i for i in hours if (h["precipitation_probability"][i] or 0) >= 40]
         if falling or wet:
             what = falling or self._what(d, wet[0])
-            when = "now" if falling else f"likely around {hour_label(datetime.fromisoformat(h['time'][wet[0]]))}"
-            out.append(f"Boots: snow {when}." if what == "snow" else f"Umbrella: {what} {when}.")
-        out.append(f"Feels like {_t(lo)} to {_t(hi)} today." if hf - lf >= 4 else f"Feels like {_t(lo)} today.")
+            at = "now" if falling else f"likely {when(datetime.fromisoformat(h['time'][wet[0]]), now)}"
+            out.append(f"Boots: snow {at}." if what == "snow" else f"Umbrella: {what} {at}.")
+        label = "tomorrow" if tomorrow else "today"
+        out.append(f"Feels like {_t(lo)} to {_t(hi)} {label}." if hf - lf >= 4 else f"Feels like {_t(lo)} {label}.")
         if hf - lf >= 18 and lf > 32:
             out.insert(1, "Dress in layers.")
-        gusts = [g for g in (h.get("wind_gusts_10m") or [])[: len(src)] if g is not None]
-        gust = max((h.get("wind_gusts_10m") or [0])[i] or 0 for i in idx) if gusts else 0
-        if gust >= (30 if imp else 48):
-            out.append(f"Gusts up to {round(gust)} {'mph' if imp else 'km/h'}.")
-        if ((daily.get("uv_index_max") or [0])[0] or 0) >= 6:
+        gusts = [(h.get("wind_gusts_10m") or [0] * len(h["time"]))[i] or 0 for i in hours]
+        if max(gusts, default=0) >= (30 if imp else 48):
+            out.append(f"Gusts up to {round(max(gusts))} {'mph' if imp else 'km/h'}.")
+        k = self._day(d, day)
+        if k is not None and ((d["daily"].get("uv_index_max") or [0] * (k + 1))[k] or 0) >= 6:
             out.append("Sunscreen and sunglasses.")
         return out
 
-    def _note(self, c: Canvas, width: int, d, ctx) -> tuple[str | None, list[str]]:
-        """Lines under current conditions: what to wear in the morning, else the outlook."""
-        if self.options.wear and ctx.slot.get("wear", True) and when_ok({"hours": self.options.wear_hours}, ctx.now):
-            parts = self.wear(d, ctx.now)
-            if parts:
-                return "tshirt", fit_sentences(c, parts, "callout", width - 24, 2)
-        s = self.summary(d, ctx.now)
-        return None, ([c.fit(s, "callout", width)] if s else [])
+    def _note_parts(self, d, now: datetime, observed: bool, slot) -> list[str]:
+        """What to say under current conditions at `now`: what to wear in the morning; the outlook
+        during the day; in the evening, tonight's weather and what to wear tomorrow."""
+        o = self.options
+        wear = o.wear and slot.get("wear", True)
+        if wear and when_ok({"hours": o.wear_hours}, now):
+            return self.wear(d, now, observed)
+        out = self.outlook(d, now, observed)
+        if wear and when_ok({"hours": o.tomorrow_hours}, now):
+            ahead = self.wear(d, now, observed, tomorrow=True)
+            if ahead:
+                return ([out] if out and "omorrow" not in out else []) + ahead
+        return [out] if out else []
+
+    # ------------------------------------------------------------------ text that changes by the hour
+    STEP_HOURS = 18   # how far ahead the device gets its forecast sentences (overnight, at least)
+
+    def _steps(self, ctx) -> list[tuple[datetime, bool]]:
+        """(time, observed): now (the observation counts), then each coming hour (the forecast)."""
+        top = ctx.now.replace(minute=0, second=0, microsecond=0)
+        return [(ctx.now, True)] + [(top + timedelta(hours=k), False) for k in range(1, self.STEP_HOURS + 1)]
+
+    def _note_lines(self, c: Canvas, width: int, d, ctx) -> list[tuple[int, list[str]]]:
+        out = []
+        for t, observed in self._steps(ctx):
+            parts = self._note_parts(d, t, observed, ctx.slot)
+            out.append((int(t.timestamp()), fit_sentences(c, parts, "callout", width, 2) if parts else []))
+        return out
+
+    @staticmethod
+    def _timed(c: Canvas, ctx, x: int, bl: int, st: str, width: int, steps: list[tuple[int, str]]) -> None:
+        """Text that changes as the hours pass. The device switches it on time (the steps are
+        worked out here), so it stays right even if a build is hours old."""
+        steps = [s for k, s in enumerate(steps) if k == 0 or s[1] != steps[k - 1][1]]
+        if len(steps) == 1:
+            if steps[0][1]:
+                c.text(x, bl, steps[0][1], st, max_width=width)
+            return
+        cap = c.cap_height(st)
+        ctx.live.text(Box(x, bl - cap - 3, width, cap + 8), bl, st, steps[0][1], steps=steps)
 
     def _chips(self, c: Canvas, d, ctx) -> list[dict]:
         cur, daily = d["current"], d["daily"]
@@ -268,7 +340,8 @@ class Weather(Module):
             if a.get("event"):
                 chips.append({"text": a["event"], "icon": "warning", "invert": True})
                 break
-        chips.append({"text": "{in_temp}  {in_rh}", "sample": "100°  100%", "icon": "house", "live": True})
+        if not ctx.public:  # the display's own sensor: not on the public page
+            chips.append({"text": "{in_temp}  {in_rh}", "sample": "100°  100%", "icon": "house", "live": True})
         now_iso = ctx.now.strftime("%Y-%m-%dT%H:%M")
         sunset = daily["sunset"][0]
         if now_iso < daily["sunrise"][0]:
@@ -297,13 +370,13 @@ class Weather(Module):
         {"now": self._now, "week": self._week, "hourly": self._hourly, "daily": self._daily, "chart": self._chart,
          "tile": self._tile}[variant](c, box, data, ctx)
 
-    TOP = 84  # icon, temperature and the four-line summary beside it
+    TOP = 88  # icon, temperature and the four lines beside it
 
     def measure(self, c: Canvas, width: int, data, ctx):
         variant = ctx.slot.get("variant", "now")
         if variant == "now":
-            _, lines = self._note(c, width, data, ctx)
-            return self.TOP + (NOTE_LINE * len(lines) + 6 if lines else 0) + 6 + CHIP_H
+            n = max(len(lines) for _, lines in self._note_lines(c, width, data, ctx))
+            return self.TOP + (NOTE_LINE * n + 6 if n else 0) + 6 + CHIP_H
         if variant == "week":
             return (90, 190)
         if variant == "daily":
@@ -328,33 +401,46 @@ class Weather(Module):
         tw = self._live_temp(c, ctx, tx, tb, "temp_hero", "wx:temp", cur["temperature_2m"])
         sx = tx + tw + 16
         sw = box.r - sx
-        c.text(sx, box.y + 19, WMO.get(code, ""), "headline", max_width=sw)
-        c.text(sx, box.y + 39, f"H:{_t(daily['temperature_2m_max'][0])}  L:{_t(daily['temperature_2m_min'][0])}",
-               "subhead", max_width=sw)
+        steps = self._steps(ctx)
+        h = d["hourly"]
+
+        def condition(t: datetime, observed: bool) -> str:
+            idx = self._hours(d, t)
+            return WMO.get(code if observed or not idx else int(h["weather_code"][idx[0]] or 0), "")
+
+        def high_low(t: datetime, observed: bool) -> str:
+            k = self._day(d, t.date())
+            return "" if k is None else \
+                f"H:{_t(daily['temperature_2m_max'][k])}  L:{_t(daily['temperature_2m_min'][k])}"
+
+        def precip(t: datetime, observed: bool) -> str:
+            pr = self.precip(d, t, observed=observed)
+            if c.measure(pr, "subhead") > sw:
+                pr = self.precip(d, t, short=True, observed=observed)
+            if c.measure(pr, "subhead") > sw:
+                pr = pr.split(" at ")[0]
+            return c.fit(pr, "subhead", sw)
+
+        for bl, st, fn in ((19, "headline", condition), (40, "subhead", high_low)):
+            self._timed(c, ctx, sx, box.y + bl, st, sw, [(int(t.timestamp()), c.fit(fn(t, o), st, sw))
+                                                          for t, o in steps])
         feels = cur.get("apparent_temperature")
         if feels is None:
-            c.text(sx, box.y + 58, f"Feels like {_t(feels)}", "subhead", max_width=sw)
+            c.text(sx, box.y + 60, f"Feels like {_t(feels)}", "subhead", max_width=sw)
         else:
             self._wx_feed(ctx)
             cap = c.cap_height("subhead")
-            ctx.live.text(Box(sx, box.y + 58 - cap - 3, max(0, sw), cap + 7), box.y + 58, "subhead",
+            ctx.live.text(Box(sx, box.y + 60 - cap - 3, max(0, sw), cap + 8), box.y + 60, "subhead",
                           "Feels like {$}", source="wx:feels", value=_t(feels), chars="0123456789-°–")
-        pr = self.precip(d, ctx.now)
-        if c.measure(pr, "subhead") > sw:
-            pr = self.precip(d, ctx.now, short=True)
-        if c.measure(pr, "subhead") > sw:
-            pr = pr.split(" at ")[0]
-        c.text(sx, box.y + 77, pr, "subhead", max_width=sw)
+        self._timed(c, ctx, sx, box.y + 80, "subhead", sw, [(int(t.timestamp()), precip(t, o)) for t, o in steps])
         y = box.y + self.TOP
-        icon, lines = self._note(c, box.w, d, ctx)
-        if lines:
-            tx = box.x
-            if icon:
-                icons.symbol(c, Box(box.x, y + 3, 17, 17), icon)
-                tx += 24
-            for k, ln in enumerate(lines):
-                c.text(tx, y + 16 + k * NOTE_LINE, ln, "callout")
-            y += NOTE_LINE * len(lines) + 6
+        notes = self._note_lines(c, box.w, d, ctx)
+        n = max(len(lines) for _, lines in notes)
+        for k in range(n):
+            self._timed(c, ctx, box.x, y + 16 + k * NOTE_LINE, "callout", box.w,
+                        [(t, lines[k] if k < len(lines) else "") for t, lines in notes])
+        if n:
+            y += NOTE_LINE * n + 6
         y += 6
         x = box.x
         for ch in self._chips(c, d, ctx):
@@ -432,7 +518,7 @@ class Weather(Module):
     def _hourly(self, c: Canvas, box: Box, d, ctx) -> None:
         h = d["hourly"]
         idx = self._hours(d, ctx.now)
-        inner = self.header(c, box, "Hourly Forecast", self.summary(d, ctx.now), icon="clock")
+        inner = self.header(c, box, "Hourly Forecast", icon="clock")
         step = 2
         cols = [idx[k] for k in range(0, min(len(idx), 25), step)]
         n = max(1, min(len(cols), inner.w // 58))
@@ -497,7 +583,7 @@ class Weather(Module):
         """The next 24 hours as a temperature curve, with symbols and chances of rain."""
         h = d["hourly"]
         idx = self._hours(d, ctx.now)[:25]
-        inner = self.header(c, box, "Next 24 Hours", self.summary(d, ctx.now), icon="clock")
+        inner = self.header(c, box, "Next 24 Hours", icon="clock")
         if len(idx) < 4:
             return
         temps = []
@@ -567,10 +653,9 @@ class Weather(Module):
             p = (h["precipitation_probability"][best] or 0) if best is not None else 0
             if max(snow) >= (0.1 if imp else 0.3):
                 day = "today" if snow[0] >= snow[1] else "tomorrow"
-                desc = f"In the next 24 hours. About {max(snow):.1f}{'″' if imp else ' cm'} of snow {day}."
+                desc = f"About {max(snow):.1f}{'″' if imp else ' cm'} of snow {day}."
             elif p >= 20:
-                desc = (f"In the next 24 hours; {self._what(d, best)} most likely around "
-                        f"{hour_label(datetime.fromisoformat(h['time'][best]))}.")
+                desc = f"{self._what(d, best).capitalize()} most likely {when(datetime.fromisoformat(h['time'][best]), ctx.now)}."
             else:
                 desc = "None expected in the next 24 hours."
         elif kind == "wind":
@@ -596,12 +681,10 @@ class Weather(Module):
                 b = datetime.fromisoformat(h["time"][today[-1]]) + timedelta(hours=1)
                 desc = f"Use sun protection {hour_label(a)}–{hour_label(b)}."
             else:
-                desc = "Low for the rest of the day."
+                desc = "Low today."
         elif kind == "sun":
             now_iso = ctx.now.strftime("%Y-%m-%dT%H:%M")
             rise0, set0 = daily["sunrise"][0], daily["sunset"][0]
-            secs = (daily.get("daylight_duration") or [0])[0] or 0
-            light = f"{int(secs // 3600)}h {int(secs % 3600 // 60)}m of daylight"
             if now_iso < rise0:
                 icon, title, at, other = "sunrise", "Sunrise", rise0, f"Sunset {hm(datetime.fromisoformat(set0))}"
             elif now_iso < set0:
@@ -611,7 +694,7 @@ class Weather(Module):
                 other = f"Sunset {hm(datetime.fromisoformat(daily['sunset'][1]))}"
             t = datetime.fromisoformat(at)
             value, unit = hm(t, ampm=False), "AM" if t.hour < 12 else "PM"
-            desc = f"{other} · {light}."
+            desc = other
         elif kind == "air":
             a = d.get("aqi")
             if a is not None:
@@ -631,13 +714,13 @@ class Weather(Module):
             if hpa is not None:
                 value, unit = (f"{hpa * 0.02953:.2f}", "inHg") if imp else (f"{hpa:.0f}", "hPa")
 
-        # header: a small symbol and a caps label, like Apple Weather's tiles
+        # header: a small symbol and a label, like Apple Weather's tiles
         x = box.x
         if icon:
-            icons.symbol(c, Box(x, box.y, 13, 13), icon)
-            x += 18
-        c.text(x, box.y + 11, title.upper(), "caption")
-        vb = box.y + 22 + c.cap_height("temp_lg")
+            icons.symbol(c, Box(x, box.y, 15, 15), icon)
+            x += 20
+        c.text(x, box.y + 13, title, "footnote_strong", max_width=box.r - x)
+        vb = box.y + 24 + c.cap_height("temp_lg")
         if kind == "feels_like" and cur.get("apparent_temperature") is not None:
             vw = self._live_temp(c, ctx, box.x, vb, "temp_lg", "wx:feels", cur["apparent_temperature"])
         else:
@@ -659,7 +742,7 @@ class Weather(Module):
             c.rounded(Box(ux - 5, ty - 2, 11, 11), 6, fill=255, outline=0, width=2)
             y = ty + 6
         if desc:
-            room = max(1, (box.b - y - 18) // 16 + 1)
+            room = max(1, (box.b - y - 20) // 18 + 1)
             lines = c.wrap(desc, "footnote", box.w, max_lines=min(max_desc, room))
             for k, ln in enumerate(lines):
-                c.text(box.x, box.b - 2 - (len(lines) - 1 - k) * 16, ln, "footnote")
+                c.text(box.x, box.b - 2 - (len(lines) - 1 - k) * 18, ln, "footnote")

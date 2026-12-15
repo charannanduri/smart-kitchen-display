@@ -1,0 +1,60 @@
+# Builds the display's firmware on every firmware change and publishes it, encrypted
+# with DISPLAY_KEY, as the `firmware` release. The display checks for a newer build,
+# verifies it, installs it and restarts: after the first USB flash, no more cables.
+name: Firmware
+
+on:
+  push:
+    branches: [main]
+    paths: ["firmware/**", ".github/workflows/firmware.yml", "tools/seal_firmware.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to update the release
+
+concurrency:
+  group: firmware
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: venv
+        uses: actions/cache@v6
+        with:
+          path: .venv
+          key: venv-ubuntu-24.04-py3.12-${{ hashFiles('requirements.txt') }}
+      - if: steps.venv.outputs.cache-hit != 'true'
+        run: python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/kitchen-display/pio/libdeps
+          key: pio-${{ hashFiles('firmware/platformio.ini') }}
+
+      - name: Build
+        env:
+          DISPLAY_KEY: ${{ secrets.DISPLAY_KEY }}
+          FRAME_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/display.bin
+        run: |
+          if [ -z "$DISPLAY_KEY" ]; then echo "::error::Add the DISPLAY_KEY repository secret."; exit 1; fi
+          [ -x ~/.platformio/penv/bin/pio ] || { python3 -m venv ~/.platformio/penv && ~/.platformio/penv/bin/pip install -q platformio; }
+          .venv/bin/python tools/provision.py
+          export FW_BUILD=$(date +%s)
+          (cd firmware && ~/.platformio/penv/bin/pio run)
+          .venv/bin/python tools/seal_firmware.py ~/.cache/kitchen-display/pio/build/*/firmware.bin "$FW_BUILD" out
+          rm firmware/include/secrets.h
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view firmware >/dev/null 2>&1 || gh release create firmware --title "Display firmware" \
+            --notes "Encrypted with DISPLAY_KEY; the display updates itself from here." --latest=false
+          gh release upload firmware out/firmware.bin out/firmware.ver --clobber

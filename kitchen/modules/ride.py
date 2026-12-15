@@ -45,6 +45,7 @@ class Ride(Module):
 
     icon = "car"
     ttl = 300
+    private = True
 
     class Options(Module.Options):
         title: str = "Ride"

@@ -41,6 +41,15 @@ const std::vector<uint32_t>* lookup(const String& key, time_t now);
 void store(JsonObjectConst etas);
 }  // namespace cta
 
+// Live CTA train positions for maps: from the live API, or (without one) polled
+// from CTA Train Tracker by the device itself.
+namespace trains {
+bool poll(const String& apiKey, const String& routes);  // routes: "Red,Blue,G"
+void store(JsonArrayConst pos);                          // the live API's [[lat, lon, heading, route], ...]
+// fresh positions (and when they came), or nullptr when there are none from the last 10 minutes
+const std::vector<TrainPos>* lookup(time_t now, uint32_t& stamp);
+}  // namespace trains
+
 // The live API (worker/): one request a minute for scores, game clocks,
 // temperatures and trains. Values older than 10 minutes are ignored.
 namespace live {

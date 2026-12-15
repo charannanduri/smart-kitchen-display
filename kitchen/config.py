@@ -45,6 +45,8 @@ class Device(_Strict):
     page_timeout_minutes: int = Field(10, ge=1, description="return to the first page after a button press")
     power: Literal["plugged", "battery"] = "plugged"
     battery_wake_minutes: int = 30
+    firmware_url: str = Field("", description="where over-the-air updates are published (firmware.yml); "
+                                              "empty: USB only")
 
 
 class Live(_Strict):

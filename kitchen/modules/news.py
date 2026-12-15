@@ -71,6 +71,37 @@ def parse_feed(raw: bytes, limit: int = 30) -> list[dict]:
     return out
 
 
+def ago(ts: int | None, ctx) -> str:
+    """'12m ago', '3h ago', then the time: when a story was published."""
+    if not ts:
+        return ""
+    d = datetime.fromtimestamp(ts, ctx.tz)
+    mins = (ctx.now - d).total_seconds() / 60
+    if 0 <= mins < 60:
+        return f"{max(1, round(mins))}m ago"
+    if 0 <= mins < 12 * 60:
+        return f"{round(mins / 60)}h ago"
+    return hm(d) if d.date() == ctx.now.date() else d.strftime("%a ") + hm(d)
+
+
+def draw_list(c: Canvas, box: Box, items: list[dict], ctx) -> None:
+    """Headlines (up to two lines each) with 'Source · 3h ago' under each, as many as fit."""
+    y = box.y
+    for it in items:
+        lines = c.wrap(it["title"], "callout_strong", box.w, max_lines=2)
+        need = 21 * len(lines) + 25
+        if y + need > box.b + 4:
+            break
+        for i, ln in enumerate(lines):
+            c.text(box.x, y + 18 + i * 21, ln, "callout_strong")
+        meta_y = y + 18 + len(lines) * 21
+        x = box.x
+        if it.get("breaking"):
+            x = c.badge(x, meta_y - 1, "Breaking", "caption", pad_x=7, pad_y=3).r + 7
+        c.text(x, meta_y, " · ".join(v for v in (it["source"], ago(it.get("ts"), ctx)) if v), "footnote")
+        y += need
+
+
 class FeedSpec(Module.Options):
     name: str
     url: str
@@ -161,17 +192,6 @@ class News(Module):
         v = ctx.slot.get("variant", "ticker")
         {"ticker": self._ticker, "briefing": self._briefing, "list": self._list}[v](c, box, data, ctx)
 
-    def _when(self, it: dict, ctx) -> str:
-        if not it.get("ts"):
-            return ""
-        d = datetime.fromtimestamp(it["ts"], ctx.tz)
-        mins = (ctx.now - d).total_seconds() / 60
-        if 0 <= mins < 60:
-            return f"{max(1, round(mins))}m ago"
-        if 0 <= mins < 12 * 60:
-            return f"{round(mins / 60)}h ago"
-        return hm(d) if d.date() == ctx.now.date() else d.strftime("%a ") + hm(d)
-
     def _ticker(self, c: Canvas, box: Box, data, ctx) -> None:
         """A capsule under the page that rotates through the top stories (on the device, every minute)."""
         items = self._items(data, ctx)[: self.options.ticker_items]
@@ -187,7 +207,7 @@ class News(Module):
             else:
                 f.capsule(outer, fill=WHITE, outline=BLACK, width=2)
                 b = f.badge(10, bl - 1, "Latest", "caption", pad_x=9)
-            meta = " · ".join(x for x in (it["source"], self._when(it, ctx)) if x)
+            meta = " · ".join(x for x in (it["source"], ago(it.get("ts"), ctx)) if x)
             mw = f.text(box.w - 18, bl, meta, "footnote", anchor="rs", fill=ink)
             f.text(b.r + 12, bl, it["title"], "callout_strong", max_width=box.w - b.r - mw - 44, fill=ink)
             frames.append(f.to_1bit())
@@ -209,7 +229,7 @@ class News(Module):
         x = inner.x
         if lead["breaking"]:
             x = c.badge(x, y - 1, "Breaking", "caption", pad_x=8).r + 8
-        c.text(x, y, " · ".join(lead["sources"][:3] + [self._when(lead, ctx)]), "footnote_strong")
+        c.text(x, y, " · ".join(lead["sources"][:3] + [ago(lead.get("ts"), ctx)]), "footnote_strong")
         summary = lead.get("summary") or ""
         if summary and len(_words(summary[: len(lead["title"]) + 20]) & _words(lead["title"])) >= 0.6 * max(
                 1, len(_words(lead["title"]))):
@@ -221,24 +241,8 @@ class News(Module):
                 c.text(inner.x, y, ln, "callout")
         y += 16
         c.hline(inner.x, inner.r, y, 1)
-        self._list_items(c, Box(inner.x, y + 4, inner.w, inner.b - y - 4), items[1:], ctx)
+        draw_list(c, Box(inner.x, y + 4, inner.w, inner.b - y - 4), items[1:], ctx)
 
     def _list(self, c: Canvas, box: Box, data, ctx) -> None:
         inner = self.header(c, box, self.options.title)
-        self._list_items(c, Box(inner.x, inner.y - 6, inner.w, inner.h + 6), self._items(data, ctx), ctx)
-
-    def _list_items(self, c: Canvas, box: Box, items: list[dict], ctx) -> None:
-        y = box.y
-        for it in items:
-            lines = c.wrap(it["title"], "callout_strong", box.w, max_lines=2)
-            need = 20 * len(lines) + 24
-            if y + need > box.b + 4:
-                break
-            for i, ln in enumerate(lines):
-                c.text(box.x, y + 17 + i * 20, ln, "callout_strong")
-            meta_y = y + 17 + len(lines) * 20
-            x = box.x
-            if it["breaking"]:
-                x = c.badge(x, meta_y - 1, "Breaking", "caption", pad_x=7, pad_y=3).r + 7
-            c.text(x, meta_y, " · ".join(v for v in (it["source"], self._when(it, ctx)) if v), "footnote")
-            y += need
+        draw_list(c, Box(inner.x, inner.y - 6, inner.w, inner.h + 6), self._items(data, ctx), ctx)

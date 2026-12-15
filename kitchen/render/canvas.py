@@ -7,6 +7,7 @@ smooth curves (icons, pills) are drawn 4x supersampled and thresholded.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Callable, Iterable
 
 from PIL import Image, ImageChops, ImageDraw
@@ -55,6 +56,18 @@ class Box:
         return (self.x, self.y, self.r - 1, self.b - 1)
 
 
+
+@lru_cache(maxsize=1 << 16)
+def _measure(s: str, st: Style) -> int:
+    """Width of a string in px. Cached: layouts measure the same strings many times."""
+    s = s.upper() if st.upper else s
+    if not s:
+        return 0
+    f = st.pil
+    if st.tracking:
+        return round(sum(f.getlength(ch) for ch in s) + st.tracking * (len(s) - 1))
+    return round(f.getlength(s, features=st.features))
+
 class Canvas:
     def __init__(self, width: int, height: int):
         self.width, self.height = width, height
@@ -68,14 +81,7 @@ class Canvas:
         return s.upper() if st.upper else s
 
     def measure(self, s: str, st: str | Style) -> int:
-        st = style(st)
-        s = self._prep(s, st)
-        if not s:
-            return 0
-        f = st.pil
-        if st.tracking:
-            return round(sum(f.getlength(ch) for ch in s) + st.tracking * (len(s) - 1))
-        return round(f.getlength(s, features=st.features))
+        return _measure(s, style(st))
 
     def ascent(self, st: str | Style) -> int:
         return style(st).pil.getmetrics()[0]

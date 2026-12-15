@@ -17,3 +17,4 @@ firmware/.pio/
 # macOS / exFAT noise
 .DS_Store
 ._*
+.wrangler/

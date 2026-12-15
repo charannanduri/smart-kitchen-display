@@ -60,6 +60,7 @@ class Calendar(Module):
 
     ttl = 600
     icon = "calendar"
+    private = True
 
     class Options(Module.Options):
         urls: str | list[str] = ""        # webcal:// or https:// .ics links; a secret, comma separated
@@ -159,8 +160,8 @@ class Calendar(Module):
         n_today = sum(1 for s, _, _ in events if s.date() <= today)
         right = f"{n_today} today" if n_today > 1 else None
         inner = self.header(c, box, ctx.slot.get("title", self.options.title), right)
-        time_r = inner.x + 62      # right edge of "6:30"
-        title_x = inner.x + 94
+        time_r = inner.x + c.measure("12:30", "num_strong")             # right edge of the time
+        title_x = time_r + 4 + c.measure("PM", "footnote") + 10
         y = inner.y - 6
         for kind, item in self._plan(events, ctx):
             step = self.GROUP_H if kind == "group" else self.ROW_H
@@ -178,7 +179,7 @@ class Calendar(Module):
                 c.badge(inner.x, bl - 1, "Now", "caption", pad_x=8)
             else:
                 c.text(time_r, bl, hm(s, ampm=False), "num_strong", anchor="rs")
-                c.text(time_r + 3, bl, "AM" if s.hour < 12 else "PM", "footnote")
+                c.text(time_r + 4, bl, "AM" if s.hour < 12 else "PM", "footnote")
             title = e["title"]
             if e["all_day"] and (en.date() - s.date()).days > 1:
                 title += f" (until {(en - timedelta(days=1)).strftime('%a')})"

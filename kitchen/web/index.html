@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Kitchen Display</title>
+<link rel="icon" href="data:,">
+<!-- The public view of the kitchen display: written by kitchen/build.py (write_outputs)
+     next to status.json and public/<page>.png. Self-contained: no external requests. -->
+<style>
+  :root {
+    --bg: #f5f5f7; --text: #1d1d1f; --secondary: #6e6e73; --tertiary: #86868b;
+    --seg-bg: rgba(118, 118, 128, .12); --seg-on: #fff; --seg-shadow: 0 3px 8px rgba(0, 0, 0, .12), 0 3px 1px rgba(0, 0, 0, .04);
+    --bezel-a: #3a3a3c; --bezel-b: #1c1c1e; --bezel-edge: rgba(0, 0, 0, .25);
+    --paper: #f3f2ed;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #000; --text: #f5f5f7; --secondary: #a1a1a6; --tertiary: #8e8e93;
+      --seg-bg: rgba(118, 118, 128, .24); --seg-on: #636366; --seg-shadow: 0 3px 8px rgba(0, 0, 0, .3);
+      --bezel-a: #3a3a3c; --bezel-b: #232325; --bezel-edge: rgba(255, 255, 255, .14);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font: 17px/1.47 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "Segoe UI", Roboto, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    display: flex; justify-content: center;
+  }
+  main {
+    width: 100%; max-width: 904px;
+    padding: max(32px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 32px max(20px, env(safe-area-inset-left));
+    display: flex; flex-direction: column; align-items: center;
+  }
+  header { text-align: center; margin-bottom: 24px; }
+  h1 { margin: 0; font-size: clamp(28px, 5vw, 40px); line-height: 1.1; font-weight: 600; letter-spacing: -.02em; }
+  #updated { margin: 8px 0 0; font-size: 17px; color: var(--secondary); min-height: 1.47em; font-variant-numeric: tabular-nums; }
+
+  .device {
+    width: 100%; max-width: 864px;
+    padding: clamp(12px, 3.6vw, 32px);
+    border-radius: clamp(16px, 3.6vw, 36px);
+    background: linear-gradient(160deg, var(--bezel-a), var(--bezel-b) 55%);
+    box-shadow: inset 0 0 0 1px var(--bezel-edge), inset 0 1px 0 rgba(255, 255, 255, .08),
+                0 40px 80px -30px rgba(0, 0, 0, .45), 0 16px 32px -16px rgba(0, 0, 0, .3);
+  }
+  .screen {
+    position: relative; overflow: hidden; border-radius: 3px;
+    background: var(--paper); aspect-ratio: 800 / 480;
+  }
+  .screen::after {   /* the panel sits slightly below the bezel */
+    content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(0, 0, 0, .35);
+  }
+  .screen img {
+    display: block; width: 100%; height: 100%;
+    mix-blend-mode: multiply;   /* white pixels take the paper's tint, like e-ink */
+  }
+  .screen img[data-empty] { visibility: hidden; }
+
+  nav {
+    margin-top: 24px; display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px;
+    background: var(--seg-bg); max-width: 100%; overflow-x: auto; scrollbar-width: none;
+  }
+  nav:empty { display: none; }
+  nav button {
+    appearance: none; border: 0; margin: 0; cursor: pointer; white-space: nowrap;
+    font: inherit; font-size: 14px; font-weight: 500; letter-spacing: -.01em; color: var(--text);
+    padding: 6px 18px; border-radius: 7px; background: transparent;
+    transition: background-color .2s ease, box-shadow .2s ease;
+  }
+  nav button[aria-selected="true"] { background: var(--seg-on); box-shadow: var(--seg-shadow); font-weight: 600; }
+  nav button:focus-visible { outline: 2px solid #0071e3; outline-offset: 1px; }
+
+  .note { margin: 18px 0 0; font-size: 13px; color: var(--tertiary); text-align: center; max-width: 36em; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Kitchen Display</h1>
+    <p id="updated" aria-live="polite"></p>
+  </header>
+  <div class="device">
+    <div class="screen">
+      <img id="screen" src="public/home.png" width="800" height="480" alt="The kitchen display right now">
+    </div>
+  </div>
+  <nav id="pages" role="tablist" aria-label="Pages"></nav>
+  <p class="note">What the kitchen display shows right now, refreshed every minute. Personal tiles are hidden.</p>
+</main>
+<script>
+(() => {
+  const img = document.getElementById("screen");
+  const nav = document.getElementById("pages");
+  const updated = document.getElementById("updated");
+  let status = null;
+  let page = decodeURIComponent(location.hash.slice(1));
+  let want = "";
+
+  const label = (id) => id.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+
+  // The kitchen's own clock: the time as written in status.json (the display's time zone).
+  function stamp(iso) {
+    const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)/.exec(iso || "");
+    if (!m) return "";
+    const h = +m[4];
+    const time = `${h % 12 || 12}:${m[5]} ${h < 12 ? "AM" : "PM"}`;
+    if (!(Date.now() - Date.parse(iso) > 20 * 3600e3)) return time;
+    const day = new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    return `${day}, ${time}`;
+  }
+
+  function show() {
+    const ids = (status && status.public_pages) || [];
+    if (!ids.length) {
+      nav.replaceChildren();
+      img.setAttribute("data-empty", "");
+      return;
+    }
+    if (!ids.includes(page)) page = ids[0];
+    if (nav.dataset.ids !== ids.join()) {
+      nav.dataset.ids = ids.join();
+      nav.replaceChildren(...ids.map((id) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.setAttribute("role", "tab");
+        b.dataset.id = id;
+        b.textContent = label(id);
+        return b;
+      }));
+    }
+    for (const b of nav.children) {
+      const on = b.dataset.id === page;
+      b.setAttribute("aria-selected", on);
+      b.tabIndex = on ? 0 : -1;
+    }
+    const src = `public/${encodeURIComponent(page)}.png?v=${encodeURIComponent(status.generated || "")}`;
+    if (src !== want) {
+      want = src;
+      const next = new Image();   // swap once it has loaded: no blank frame in between
+      next.onload = () => {
+        if (want !== src) return;
+        img.src = src;
+        img.removeAttribute("data-empty");
+        img.alt = `The kitchen display's ${label(page)} page`;
+      };
+      next.src = src;
+    }
+    updated.textContent = status.generated ? `Updated ${stamp(status.generated)}` : "";
+  }
+
+  async function refresh() {
+    try {
+      const r = await fetch("status.json", { cache: "no-store" });
+      if (!r.ok) throw new Error(r.status);
+      status = await r.json();
+      show();
+    } catch (e) {
+      if (!status) updated.textContent = "Couldn't reach the display just now";
+    }
+  }
+
+  function select(id) {
+    page = id;
+    history.replaceState(null, "", `#${encodeURIComponent(id)}`);
+    show();
+  }
+
+  nav.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) select(b.dataset.id);
+  });
+  // Left and right arrows page through, like the device's buttons.
+  document.addEventListener("keydown", (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || !status || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    const ids = status.public_pages || [];
+    if (!ids.length) return;
+    const i = ids.indexOf(page) + (e.key === "ArrowRight" ? 1 : -1);
+    select(ids[(i + ids.length) % ids.length]);
+    const b = nav.querySelector('[aria-selected="true"]');
+    if (b && nav.contains(document.activeElement)) b.focus();
+  });
+  window.addEventListener("hashchange", () => select(decodeURIComponent(location.hash.slice(1))));
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+  setInterval(() => { if (!document.hidden) refresh(); }, 60000);
+  refresh();
+})();
+</script>
+</body>
+</html>

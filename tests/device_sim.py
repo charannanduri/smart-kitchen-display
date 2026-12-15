@@ -15,11 +15,13 @@ W, H, STRIDE = 800, 480, 100
 
 
 class Device:
-    def __init__(self, data: bytes, key: bytes | None, fresh: dict | None = None):
-        """`fresh`: values as the live API returns them, {"wx:temp": ["31°", 1], ...}."""
+    def __init__(self, data: bytes, key: bytes | None, fresh: dict | None = None, positions: list | None = None):
+        """`fresh`: values as the live API returns them, {"wx:temp": ["31°", 1], ...}.
+        `positions`: train positions as the live API returns them ("pos"), [[lat, lon, heading, route], ...]."""
         self.m, self.blob = open_(data, key)
         self.fonts = self.m["fonts"]
         self.fresh = fresh or {}
+        self.positions = positions
 
     def page_image(self, idx: int, now: datetime, sensors: dict | None = None) -> Image.Image:
         p = self.m["pages"][idx]
@@ -85,8 +87,12 @@ class Device:
             from kitchen.live import capsule_insets
             fresh = self.fresh.get(w["src"]["k"]) if "src" in w else None
             tries = ([fresh] if fresh else []) + [(w.get("val", ""), w.get("st", 1))]
+            tpl = w["tpl"]
+            for t, step in w.get("at", []):  # timed text: the last step that has started
+                if t <= now.timestamp():
+                    tpl = step
             for k, (val, strong) in enumerate(tries):  # mirrors textLayout()
-                s = expand(w["tpl"], now, sensors, val)
+                s = expand(tpl, now, sensors, val)
                 fname = w["f"] if strong or "f2" not in w else w["f2"]
                 pill = w.get("pill", 0) if strong else 0
                 width = self._measure(self.fonts[fname], s) + 2 * pill
@@ -128,3 +134,68 @@ class Device:
             off, n = w["frames"][idx]
             self._fill(fb, x, y, bw, bh, False)
             self._blit(fb, x, y, self.blob[off:off + n], bw, bh, True)
+        elif w["t"] == "map":
+            self._map(fb, w, now)
+
+    # -- train maps (mirror renderMap() in render.cpp)
+    def _map(self, fb, w, now):
+        from kitchen.live import POS_MAX_AGE, clip_span, heading_index, project
+        x, y, bw, bh = w["r"]
+        off, n = w["bg"]
+        bg = self.blob[off:off + n]
+        self._fill(fb, x, y, bw, bh, False)
+        self._blit(fb, x, y, bg, bw, bh, True)
+        if self.positions is not None:        # fresh from the live API
+            pos = self.positions
+        elif now.timestamp() - w["seen"] < POS_MAX_AGE:
+            pos = w["pos"]                    # the build's, while recent
+        else:
+            pos = []
+        clip = w["clip"]
+
+        def clipped(xx, yy, black):
+            span = clip_span(clip, yy)
+            if span and span[0] <= xx < span[1]:
+                self._set(fb, xx, yy, black)
+
+        mk = w.get("mk")
+        font = self.fonts.get(w.get("f", ""))
+        for rt, label, dx, dy in w["rts"]:
+            for lat, lon, hdg, prt in pos:
+                if prt != rt or not mk:
+                    continue
+                px, py = project(w["prj"], x, y, lat, lon)
+                sx, sy = px - mk["ax"], py - mk["ay"]
+                if sx >= clip[0] + clip[2] or sy >= clip[1] + clip[3] or sx + mk["w"] <= clip[0] or \
+                        sy + mk["h"] <= clip[1]:
+                    continue
+                plane = mk["h"] * ((mk["w"] + 7) // 8)
+                o = mk["o"] + 2 * plane * heading_index(hdg)
+                stride = (mk["w"] + 7) // 8
+                for k, black in ((0, False), (1, True)):   # halo -> white, then ink -> black
+                    bits = self.blob[o + k * plane:]
+                    for r in range(mk["h"]):
+                        for c in range(mk["w"]):
+                            if bits[r * stride + (c >> 3)] & (0x80 >> (c & 7)):
+                                clipped(sx + c, sy + r, black)
+                if label and font:
+                    pen = px + dx
+                    for ch in label:
+                        g = self._glyph(font, ch)
+                        if not g:
+                            continue
+                        adv, gx, gy, gw, gh, goff = g
+                        gs = (gw + 7) // 8
+                        for r in range(gh):
+                            for c in range(gw):
+                                if self.blob[goff + r * gs + (c >> 3)] & (0x80 >> (c & 7)):
+                                    clipped(pen + gx + c, py + dy + gy + r, False)
+                        pen += adv
+        bgs = (bw + 7) // 8
+        for ox, oy, ow, oh, moff in w["ov"]:   # names back on top: copy those pixels from the map
+            ms = (ow + 7) // 8
+            for r in range(oh):
+                for c in range(ow):
+                    if self.blob[moff + r * ms + (c >> 3)] & (0x80 >> (c & 7)):
+                        bx, by = ox + c - x, oy + r - y
+                        self._set(fb, ox + c, oy + r, bool(bg[by * bgs + (bx >> 3)] & (0x80 >> (bx & 7))))

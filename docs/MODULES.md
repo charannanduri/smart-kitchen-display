@@ -107,9 +107,13 @@ components.chip(c, x, y, "4:21 PM", "sunset")                   # Home-app style
 Make `visible()` honest and the page sorts itself out. The built-in modules:
 
 - **calendar** shows only if an event is still to come in the slot's window (`days: 2` = today and tomorrow).
-- **sports** shows your teams only on game days: live, later today, or finished in the last `final_hours`.
-  League scoreboards appear only on days that league plays.
+- **sports** shows a game only while it matters: live, starting within `soon_hours` (or later today),
+  or finished within `final_hours`; the first teams in `teams` win when space is short.
 - **cta_trains** hides when no trains are predicted.
+- **cta_map** (the Trains page) draws the map at build time and leaves the trains to the device:
+  `ctx.live.map(...)` sends a projection and marker shapes, and the device places each train
+  from the live API's `pos` values every minute. Options: `stations`, `lines` (drawn bold),
+  `walk_minutes`, `zoom` (metres per pixel).
 - **weather** adds chips only when they matter: wind gusts, poor air, high UV, NWS alerts.
 - **news** ticker with `only_breaking: true` appears only for breaking stories (carried by 4+ outlets
   within 90 minutes, or 2+ when a feed marks it breaking); `avoid: [death]` leaves out deaths and violence.
@@ -171,6 +175,11 @@ ctx.live.text(Box(...), baseline, "subhead_strong", "{in_temp}  {in_rh}")
 ctx.live.countdown(Box(...), baseline, [epoch1, epoch2], style="value", rest_style="subhead_strong",
                    unit_style="footnote", sep=", ", align="right",
                    source={"p": "cta", "m": map_id, "s": stop_id, "r": route})
+
+# text that changes on schedule, so the screen stays right between builds: the device
+# shows the last step that has started (weather.py works out a sentence for each coming hour)
+ctx.live.text(Box(...), baseline, "callout", "Snow likely around 3 PM.",
+              steps=[(epoch_now, "Snow likely around 3 PM."), (epoch_3pm, "Snow ending around 6 PM.")])
 
 # frames shown in turn (e.g. rotating headlines), one per `every` seconds
 ctx.live.cycle(box, [img1, img2, img3], every=60)

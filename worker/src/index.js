@@ -8,12 +8,18 @@
 //   POST /live   Authorization: Bearer <LIVE_TOKEN>
 //   {"games": [{"id": "401910101", "lg": "basketball/nba", "h": "4", "a": "10"}],
 //    "wx":    {"lat": 41.88, "lon": -87.63, "unit": "F"},
-//    "cta":   {"key": "<CTA Train Tracker key>", "mapids": ["40380"]}}
+//    "cta":   {"key": "<CTA Train Tracker key>", "mapids": ["40380"]},
+//    "pos":   {"key": "<CTA Train Tracker key>", "rt": ["Red", "Blue", "G"]}}
 //
 //   {"now": 1797212345,
 //    "v":   {"g:401910101:away": ["53", 0], "g:401910101:home": ["55", 1],
 //            "g:401910101:status": ["8:48 3rd", 1], "wx:temp": ["34°", 1], "wx:feels": ["26°", 1]},
-//    "cta": {"30074|Brn": ["2026-12-13T16:44:00", ...]}}
+//    "cta": {"30074|Brn": ["2026-12-13T16:44:00", ...]},
+//    "pos": [[4187389, -8772566, 89, "Blue"], ...]}
+//
+// "pos" is where every train on those lines is: latitude and longitude in 1e-5
+// degrees (integers, so the display needs no floating point to place them), heading
+// in degrees (0 = north, clockwise) and the line, for the train maps (cta_map).
 //
 // Each value is [text, strong]: strong marks the leading score, a game in progress
 // (drawn as a black capsule) and every weather value. A source that fails is left
@@ -62,6 +68,10 @@ export async function live(want) {
   }
   if (want.cta && want.cta.key && (want.cta.mapids || []).length) {
     jobs.push(trains(want.cta).then((r) => (out.cta = r)).catch((e) => console.log(`cta: ${e}`)));
+  }
+  const posKey = want.pos && (want.pos.key || (want.cta && want.cta.key));
+  if (posKey) {
+    jobs.push(positions(posKey, want.pos.rt).then((r) => (out.pos = r)).catch((e) => console.log(`pos: ${e}`)));
   }
   await Promise.all(jobs);
   return out;
@@ -138,6 +148,40 @@ async function trains(c) {
     for (const e of t.eta || []) (out[`${e.stpId}|${e.rt}`] ||= []).push(e.arrT);
   }
   return out;
+}
+
+// Where the trains are (CTA Train Tracker "Locations"), for the maps.
+export const ROUTES = ["Red", "Blue", "Brn", "G", "Org", "P", "Pink", "Y"];  // kitchen/live.py ROUTES
+
+export async function positions(key, rt) {
+  const want = (Array.isArray(rt) && rt.length ? rt : ROUTES).filter((r) => ROUTES.includes(r));
+  const d = await json(
+    "https://lapi.transitchicago.com/api/1.0/ttpositions.aspx?outputType=JSON" +
+      `&key=${encodeURIComponent(key)}&rt=${want.join(",")}`,
+  );
+  const t = d.ctatt || {};
+  if (t.errCd !== "0") throw new Error(`CTA error ${t.errCd}: ${t.errNm}`);
+  const out = [];
+  for (const route of [].concat(t.route || [])) {  // one route or train on its own isn't in a list
+    const code = ROUTES.find((r) => r.toLowerCase() === String(route["@name"] || "").toLowerCase());
+    if (!code) continue;
+    for (const tr of [].concat(route.train || [])) {
+      const lat = e5(tr.lat), lon = e5(tr.lon), h = Number.parseInt(tr.heading, 10);
+      if (!inChicago(lat, lon)) continue;  // a train without a fix reports 0, 0
+      out.push([lat, lon, Number.isFinite(h) ? ((h % 360) + 360) % 360 : 0, code]);
+    }
+  }
+  return out;
+}
+
+// Around Chicago (kitchen/live.py in_chicago())
+function inChicago(lat, lon) {
+  return lat !== null && lon !== null && lat > 4150000 && lat < 4230000 && lon > -8810000 && lon < -8740000;
+}
+
+function e5(s) {
+  const v = Number.parseFloat(s);
+  return Number.isFinite(v) ? Math.round(v * 1e5) : null;
 }
 
 // ------------------------------------------------------------ build trigger (GitHub)

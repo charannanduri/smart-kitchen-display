@@ -1,10 +1,16 @@
-"""The build pipeline: fetch all module data -> render pages -> pack the device payload."""
+"""The build pipeline: fetch all module data -> render pages -> pack the device payload.
+
+The pages are rendered twice from the same fetch: once for the device (encrypted) and
+once for the public web page (site/index.html), which leaves out modules marked
+`private` (calendar, trains near home...) and lets the other tiles take their space.
+"""
 from __future__ import annotations
 
 import asyncio
 import dataclasses
 import json
 import logging
+import os
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -24,6 +30,7 @@ from .render.layout import Solver, used_modules
 from .render.theme import CARD_PAD_X, CARD_PAD_Y
 
 log = logging.getLogger("kitchen")
+SITE_TEMPLATE = Path(__file__).parent / "web" / "index.html"   # the public viewer (copied to site/)
 
 
 @dataclass
@@ -50,6 +57,7 @@ class BuildResult:
     live: LiveLayer
     generated: datetime
     errors: dict[str, str]
+    public: "BuildResult | None" = None   # the same pages without private modules (render_pages(public=True))
 
 
 def instantiate(app: AppConfig) -> dict[str, Module]:
@@ -87,15 +95,23 @@ class _Slots:
     """Answers the layout solver's questions about module slots on one page."""
 
     def __init__(self, modules: dict[str, Module], results: dict[str, "FetchResult"], app: AppConfig,
-                 now: datetime, page: str):
+                 now: datetime, page: str, public: bool = False):
         self.modules, self.results, self.app, self.now, self.page = modules, results, app, now, page
+        self.public = public
         self.scratch = Canvas(app.display.width, app.display.height)
+        # Public: private modules' data isn't handed to the other modules either.
+        self.peer_ids = [mid for mid in results if not (public and self.private(mid))]
+
+    def private(self, mid: str) -> bool:
+        m = self.modules.get(mid)
+        return m is None or m.private
 
     def ctx(self, node: dict, live: LiveLayer | None = None) -> RenderContext:
         res = self.results[node["module"]]
         opts = {k: v for k, v in node.items() if k != "module"}
         return RenderContext(now=self.now, tz=self.app.tz, app=self.app, live=live or LiveLayer(), page=self.page,
-                             slot=opts, stale=res.stale, peers={mid: r.data for mid, r in self.results.items()})
+                             slot=opts, stale=res.stale, peers={mid: self.results[mid].data for mid in self.peer_ids},
+                             public=self.public)
 
     def card(self, node: dict) -> bool:
         m = self.modules[node["module"]]
@@ -103,6 +119,8 @@ class _Slots:
 
     def visible(self, node: dict) -> bool:
         m, res = self.modules[node["module"]], self.results[node["module"]]
+        if self.public and m.private:
+            return False              # the public page leaves personal tiles out; the others take the space
         if res.setup:
             return not res.quiet      # setup hints stay until configured (optional extras stay hidden)
         if res.data is None and res.error:
@@ -173,7 +191,9 @@ async def fetch_all(app: AppConfig, modules: dict[str, Module], store: fetchlib.
 
 
 def render_pages(app: AppConfig, modules: dict[str, Module], results: dict[str, FetchResult],
-                 now: datetime, sensors: dict[str, str] | None = None) -> BuildResult:
+                 now: datetime, sensors: dict[str, str] | None = None, *, public: bool = False) -> BuildResult:
+    """Lay out and draw every page. With public=True, for the public web page: modules marked
+    `private` count as having nothing to show (so the layout reflows) and ctx.public is set."""
     live = LiveLayer()
     errors: dict[str, str] = {mid: r.error for mid, r in results.items() if r.error}
     pages: list[tuple[str, Canvas, list]] = []
@@ -181,10 +201,14 @@ def render_pages(app: AppConfig, modules: dict[str, Module], results: dict[str, 
     for page in app.pages:
         c = Canvas(W, H)
         start = len(live.widgets)
-        info = _Slots(modules, results, app, now, page.id)
+        info = _Slots(modules, results, app, now, page.id, public)
         slots = Solver(info, now).solve(page.layout, Box(M, M, W - 2 * M, H - 2 * M))
+        if public and not slots:  # a page of only personal tiles (the train map): leave it off
+            continue
         for slot in slots:
             m, res = modules[slot.module], results[slot.module]
+            if public and m.private:  # never reached (visible() said no); kept as a guard
+                continue
             ctx = info.ctx(slot.node, live)
             box = slot.box
             if info.card(slot.node):
@@ -246,11 +270,20 @@ def manifest_and_blob(app: AppConfig, result: BuildResult) -> tuple[dict, bytes]
         "timeout": d.page_timeout_minutes * 60,
         "power": d.power,
         "wake": d.battery_wake_minutes,
+        "fw": _firmware_url(app),
         "fonts": fonts,
         "pages": pages,
         "prov": _providers(app, result.live.providers),
     }
     return manifest, bytes(blob)
+
+
+def _firmware_url(app: AppConfig) -> str:
+    """Where the display looks for over-the-air updates: device.firmware_url, or in GitHub
+    Actions this repository's `firmware` release (.github/workflows/firmware.yml)."""
+    url = app.device.firmware_url or (f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/"
+                                      "firmware/" if os.environ.get("GITHUB_ACTIONS") else "")
+    return url if not url or url.endswith("/") else url + "/"
 
 
 def _providers(app: AppConfig, providers: dict) -> dict:
@@ -267,7 +300,9 @@ def _providers(app: AppConfig, providers: dict) -> dict:
 
 
 def write_outputs(app: AppConfig, result: BuildResult, out: Path, key: bytes | None, *,
-                  previews: bool = True) -> dict:
+                  previews: bool = False) -> dict:
+    """display.bin (encrypted), status.json, and the public web page: index.html with
+    public/<page>.png (result.public). With previews=True, also the private PNGs: never in CI."""
     from .payload import seal
 
     out.mkdir(parents=True, exist_ok=True)
@@ -280,8 +315,16 @@ def write_outputs(app: AppConfig, result: BuildResult, out: Path, key: bytes | N
         "bytes": len(payload),
         "encrypted": key is not None,
         "module_errors": len(result.errors),
+        "public_pages": [p.id for p in result.public.pages] if result.public else [],
     }
-    (out / "status.json").write_text(json.dumps(status, indent=2))
+    if result.public is None:
+        log.warning("no public render (BuildResult.public): the public page will have no images")
+    else:
+        (out / "public").mkdir(exist_ok=True)
+        for p in result.public.pages:
+            p.preview.save(out / "public" / f"{p.id}.png", optimize=True)
+    (out / "index.html").write_bytes(SITE_TEMPLATE.read_bytes())
+    (out / "status.json").write_text(json.dumps(status, indent=2))  # last: the page reads it to find the images
     if previews:
         for p in result.pages:
             p.preview.save(out / f"preview-{p.id}.png")

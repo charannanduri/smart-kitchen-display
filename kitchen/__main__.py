@@ -1,6 +1,7 @@
 """Command line: python -m kitchen <command>
 
-  build    Render everything and write site/ (display.bin + status.json [+ previews])
+  build    Render everything and write site/ (display.bin + status.json + the public
+           web page: index.html and public/*.png, without private tiles [+ previews])
   preview  Render and write PNG previews to preview/ (what the panel will show)
   serve    Local server: device can point at http://<this-mac>:8765/display.bin
   modules  List available module types and their options
@@ -15,6 +16,7 @@ import json
 import logging
 import os
 import secrets
+import shlex
 import time
 from datetime import datetime
 from pathlib import Path
@@ -40,7 +42,7 @@ def _now(app, at: str | None):
     return datetime.now(app.tz)
 
 
-async def _build(app, now):
+async def _build(app, now, *, public: bool = True):
     from .build import fetch_all, instantiate, render_pages
     from .fetch import StateStore
     from .payload import parse_key
@@ -49,7 +51,10 @@ async def _build(app, now):
     modules = instantiate(app)
     results = await fetch_all(app, modules, store, now)
     store.save()
-    return render_pages(app, modules, results, now, PREVIEW_SENSORS), key
+    result = render_pages(app, modules, results, now, PREVIEW_SENSORS)
+    if public:  # the public web page: same data, private tiles left out, no device sensors
+        result.public = render_pages(app, modules, results, now, public=True)
+    return result, key
 
 
 def cmd_build(args):
@@ -62,8 +67,8 @@ def cmd_build(args):
     status = write_outputs(app, result, Path(args.out), key, previews=args.previews)
     for mid, err in result.errors.items():
         logging.warning("module %s: %s", mid, err)
-    logging.info("built %d pages, %d bytes in %.1fs -> %s", status["pages"], status["bytes"],
-                 time.perf_counter() - t0, args.out)
+    logging.info("built %d pages (%d public), %d bytes in %.1fs -> %s", status["pages"],
+                 len(status["public_pages"]), status["bytes"], time.perf_counter() - t0, args.out)
 
 
 def cmd_preview(args):
@@ -74,6 +79,7 @@ def cmd_preview(args):
     write_outputs(app, result, out, key, previews=True)
     for p in result.pages:
         print(out / f"preview-{p.id}.png")
+    print(f"public page: python -m http.server -d {shlex.quote(str(out))} 8000, then http://localhost:8000/")
 
 
 def cmd_serve(args):
@@ -85,7 +91,7 @@ def cmd_serve(args):
 
     def current():
         if time.time() - cache["at"] > args.ttl:
-            result, key = asyncio.run(_build(app, datetime.now(app.tz)))
+            result, key = asyncio.run(_build(app, datetime.now(app.tz), public=False))
             m, blob = manifest_and_blob(app, result)
             cache.update(at=time.time(), payload=seal(m, blob, key), result=result)
         return cache

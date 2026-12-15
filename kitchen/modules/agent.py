@@ -83,6 +83,7 @@ class Agent(Module):
 
     icon = "sparkles"
     ttl = 300
+    private = True
 
     class Options(Module.Options):
         url: str = ""                  # the status file: a GitHub contents API URL, or any https URL

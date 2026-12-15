@@ -20,7 +20,33 @@ struct Font {
   const Glyph* find(uint32_t cp) const;
 };
 
-enum class WidgetType : uint8_t { Text, Countdown, Cycle };
+enum class WidgetType : uint8_t { Text, Countdown, Cycle, Map };
+
+// A train on a map: where it is (1e-5 degrees), which way it's heading (degrees,
+// 0 = north, clockwise) and on which line (an index into ROUTES).
+struct TrainPos {
+  int32_t lat, lon;
+  int16_t heading;
+  int8_t route;
+};
+
+// Train Tracker route codes, in the order of ROUTES in kitchen/live.py.
+constexpr int ROUTE_COUNT = 8;
+extern const char* const ROUTES[ROUTE_COUNT];
+int routeIndex(const char* code);  // "Blue" or "blue" -> 1; -1 if unknown
+
+constexpr uint32_t POS_MAX_AGE_S = 600;  // older train positions aren't drawn (POS_MAX_AGE)
+
+struct MapRoute {     // a line whose trains a map shows, in drawing order
+  int8_t route;
+  const char* label;  // on the marker ("B"), or ""
+  int16_t dx, dy;     // label pen offset from the train's pixel
+};
+
+struct MapOverlay {   // pixels put back from the map after the trains (names stay on top)
+  int16_t x, y, w, h;
+  uint32_t off;       // 1-bit mask in the blob
+};
 
 // A value from the live API (worker/): a score, a game clock, a temperature.
 struct LiveValue {
@@ -36,6 +62,7 @@ struct Widget {
   // text
   const Font* font = nullptr;
   const char* tpl = "";
+  std::vector<std::pair<uint32_t, const char*>> steps;  // timed text: from (epoch), template
   const char* value = "";  // {$} until the device has a fresh live value (the build's)
   bool strong = true;      // ...and whether that one is strong
   uint8_t pill = 0;        // > 0: strong values sit in a black capsule (side padding)
@@ -50,6 +77,16 @@ struct Widget {
   // cycle
   std::vector<std::pair<uint32_t, uint32_t>> frames;  // [offset, length] into blob
   uint32_t every = 60;
+  // map: a picture without trains, and markers drawn on it (see kitchen/live.py LiveMap)
+  uint32_t bgOff = 0;                          // the picture, w x h, 1-bit
+  int16_t clipX = 0, clipY = 0, clipW = 0, clipH = 0, clipR = 0;  // markers stay inside
+  int32_t lat0 = 0, lon0 = 0, sx = 0, sy = 0;  // projection, see projectPos()
+  uint16_t mkW = 0, mkH = 0, mkAx = 0, mkAy = 0;
+  uint32_t mkOff = 0;                          // 16 headings x (halo plane, ink plane)
+  std::vector<MapRoute> routes;
+  std::vector<MapOverlay> overlays;
+  std::vector<TrainPos> positions;             // the build's
+  uint32_t seen = 0;                           // ...observed at
   // runtime: what is currently drawn, so we only refresh on change
   String drawn;
 };
@@ -70,10 +107,14 @@ struct Settings {
   uint32_t pageTimeoutSeconds = 600;
   bool battery = false;
   uint32_t wakeMinutes = 30;
+  String firmwareUrl;  // over-the-air updates (firmware.yml): firmware.ver and firmware.bin live here
   // CTA Train Tracker (device-side live polling)
   String ctaKey;
   std::vector<String> ctaMapIds;
   uint32_t ctaPollSeconds = 60;
+  // CTA Train Tracker positions for maps (device-side polling, without a live API)
+  String posKey, posRoutes;  // routes comma separated, e.g. "Red,Blue,G"
+  uint32_t posPollSeconds = 60;
   // Live API (worker/): scores, temperatures and trains in one request
   String liveUrl, liveToken, liveBody;
   uint32_t livePollSeconds = 60;

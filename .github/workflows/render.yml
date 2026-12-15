@@ -59,6 +59,7 @@ jobs:
           ICLOUD_CALENDAR_URL: ${{ secrets.ICLOUD_CALENDAR_URL }}
           CTA_TRAIN_KEY: ${{ secrets.CTA_TRAIN_KEY }}
           CTA_WALK_MINUTES: ${{ secrets.CTA_WALK_MINUTES }}
+          CTA_STATIONS: ${{ secrets.CTA_STATIONS }}
           STRAVA_CLIENT_ID: ${{ secrets.STRAVA_CLIENT_ID }}
           STRAVA_CLIENT_SECRET: ${{ secrets.STRAVA_CLIENT_SECRET }}
           STRAVA_REFRESH_TOKEN: ${{ secrets.STRAVA_REFRESH_TOKEN }}
@@ -71,7 +72,6 @@ jobs:
             echo "::error::Add the DISPLAY_KEY repository secret (see README)."; exit 1
           fi
           .venv/bin/python -m kitchen build --out site
-          printf '<!doctype html><title>Kitchen Display</title><p>Nothing to see here.</p>\n' > site/index.html
 
       - uses: actions/cache/save@v6
         if: always()

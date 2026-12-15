@@ -200,11 +200,14 @@ struct TextLayout {
 TextLayout textLayout(const Widget& w, const LiveContext& ctx) {
   const LiveValue* fresh = nullptr;
   if (w.srcProvider.length() && ctx.value) fresh = ctx.value(w.srcKey);
+  const char* tpl = w.tpl;  // timed text: the last step that has started
+  for (auto& s : w.steps)
+    if ((time_t)s.first <= ctx.now) tpl = s.second;
   TextLayout L;
   for (int k = fresh ? 0 : 1; k < 2; k++) {
     const char* val = k == 0 ? fresh->text.c_str() : w.value;
     bool strong = k == 0 ? fresh->strong : w.strong;
-    L.text = expandTemplate(w.tpl, ctx, val);
+    L.text = expandTemplate(tpl, ctx, val);
     L.font = strong || !w.font2 ? w.font : w.font2;
     L.pill = strong ? w.pill : 0;
     L.width = Framebuffer::measure(*L.font, L.text.c_str()) + 2 * L.pill;
@@ -230,6 +233,91 @@ int alignX(const Widget& w, int width) {
   if (w.align == 'c') return w.x + (w.w - width) / 2;
   if (w.align == 'r') return w.x + w.w - width;
   return w.x;
+}
+
+// ------------------------------------------------------------------ train maps
+// Twins of heading_index(), project() and clip_span() in kitchen/live.py.
+int headingIndex(int deg) {
+  deg %= 360;
+  if (deg < 0) deg += 360;
+  return (deg * 16 + 180) / 360 % 16;
+}
+
+void projectPos(const Widget& w, int32_t lat, int32_t lon, int& x, int& y) {
+  // integer maths (>> floors, as in Python), so the server's preview lands on the same pixel
+  x = w.x + (int)(((int64_t)(lon - w.lon0) * w.sx + 32768) >> 16);
+  y = w.y + (int)(((int64_t)(w.lat0 - lat) * w.sy + 32768) >> 16);
+}
+
+bool clipSpan(const Widget& w, int y, int& x0, int& x1) {
+  int j = y - w.clipY;
+  if (j < 0 || j >= w.clipH) return false;
+  int k = std::min(j, w.clipH - 1 - j), inset = 0;
+  if (k < w.clipR) {
+    int t = 2 * w.clipR - 2 * k - 1;
+    inset = w.clipR - isqrt(4 * w.clipR * w.clipR - t * t) / 2;
+  }
+  x0 = w.clipX + inset;
+  x1 = w.clipX + w.clipW - inset;
+  return true;
+}
+
+// Set (black) or clear the pixels of a 1-bit plane, within the map's clip.
+void planeClipped(Framebuffer& fb, const Widget& w, const uint8_t* bits, int x, int y, int pw, int ph, bool black) {
+  int stride = (pw + 7) / 8;
+  for (int r = 0; r < ph; r++) {
+    int x0, x1;
+    if (!clipSpan(w, y + r, x0, x1)) continue;
+    const uint8_t* row = bits + r * stride;
+    for (int c = 0; c < pw; c++) {
+      int xx = x + c;
+      if (xx >= x0 && xx < x1 && (row[c >> 3] & (0x80 >> (c & 7)))) fb.set(xx, y + r, black);
+    }
+  }
+}
+
+// Twin of draw_map() in kitchen/live.py: the map, the trains (route by route, each
+// in the order received), then the names put back on top.
+void renderMap(Framebuffer& fb, const Payload& p, const Widget& w, const std::vector<TrainPos>* pos) {
+  const uint8_t* bg = p.blob + w.bgOff;
+  fb.copy(w.x, w.y, bg, w.w, w.h);
+  if (pos && w.mkW) {
+    int plane = w.mkH * ((w.mkW + 7) / 8);
+    for (auto& rt : w.routes) {
+      for (auto& t : *pos) {
+        if (t.route != rt.route) continue;
+        int x, y;
+        projectPos(w, t.lat, t.lon, x, y);
+        int sx = x - w.mkAx, sy = y - w.mkAy;
+        if (sx >= w.clipX + w.clipW || sy >= w.clipY + w.clipH || sx + w.mkW <= w.clipX || sy + w.mkH <= w.clipY)
+          continue;
+        const uint8_t* sprite = p.blob + w.mkOff + 2 * plane * headingIndex(t.heading);
+        planeClipped(fb, w, sprite, sx, sy, w.mkW, w.mkH, false);         // halo: white
+        planeClipped(fb, w, sprite + plane, sx, sy, w.mkW, w.mkH, true);  // marker: black
+        if (*rt.label && w.font) {                                        // its letter: white
+          int pen = x + rt.dx;
+          for (const char* s = rt.label; *s;) {
+            const Glyph* g = glyphFor(*w.font, nextCodepoint(s));
+            if (!g) continue;
+            if (g->w && g->h) planeClipped(fb, w, p.blob + g->off, pen + g->x0, y + rt.dy + g->y0, g->w, g->h, false);
+            pen += g->adv;
+          }
+        }
+      }
+    }
+  }
+  int bgStride = (w.w + 7) / 8;
+  for (auto& o : w.overlays) {
+    const uint8_t* m = p.blob + o.off;
+    int ms = (o.w + 7) / 8;
+    for (int r = 0; r < o.h; r++) {
+      for (int c = 0; c < o.w; c++) {
+        if (!(m[r * ms + (c >> 3)] & (0x80 >> (c & 7)))) continue;
+        int bx = o.x + c - w.x, by = o.y + r - w.y;
+        fb.set(o.x + c, o.y + r, bg[by * bgStride + (bx >> 3)] & (0x80 >> (bx & 7)));
+      }
+    }
+  }
 }
 
 }  // namespace
@@ -271,6 +359,19 @@ bool renderWidget(Framebuffer& fb, const Payload& p, Widget& w, const LiveContex
     fb.fill(w.x, w.y, w.w, w.h, w.invert);
     int x = alignX(w, width);
     for (auto& sg : segs) x += fb.drawText(*sg.font, p.blob, x, w.baseline, sg.text.c_str(), ink);
+    w.drawn = key;
+    return true;
+  }
+  if (w.type == WidgetType::Map) {
+    // fresh positions if there are any; else the build's while they're recent; else none
+    uint32_t stamp = 0;
+    const std::vector<TrainPos>* pos = ctx.positions ? ctx.positions(stamp) : nullptr;
+    String key;
+    if (pos) key = "f" + String(stamp);
+    else if (ctx.now - (time_t)w.seen < (time_t)POS_MAX_AGE_S) { pos = &w.positions; key = "b"; }
+    else key = "n";
+    if (!force && key == w.drawn) return false;
+    renderMap(fb, p, w, pos);
     w.drawn = key;
     return true;
   }

@@ -79,6 +79,7 @@ class Strava(Module):
 
     icon = "rings"
     ttl = 900
+    private = True
     min_interval = 900          # Strava allows ~1000 reads a day; every 15 minutes is plenty
     max_stale = 12 * 3600
 

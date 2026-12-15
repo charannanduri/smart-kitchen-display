@@ -77,6 +77,7 @@ class RenderContext:
     slot: dict[str, Any] = field(default_factory=dict)  # per-slot options from the layout (e.g. variant)
     stale: bool = False                                  # data is a cached fallback
     peers: dict[str, Any] = field(default_factory=dict)  # other modules' data by id (see Module.uses)
+    public: bool = False                                 # drawing the public web page: no personal details
 
 
 class Module:
@@ -97,6 +98,8 @@ class Module:
     card: ClassVar[bool] = True
     #: symbol shown in the card header (see render.icons.SYMBOLS)
     icon: ClassVar[str | None] = None
+    #: shows personal data (calendar, whereabouts...): left out of the public web page
+    private: ClassVar[bool] = False
 
     class Options(BaseModel):
         model_config = ConfigDict(extra="forbid")
@@ -181,3 +184,16 @@ def miles(a: tuple[float, float], b: tuple[float, float]) -> float:
 def hour_label(d: datetime) -> str:
     """'3 PM', as Apple Weather labels hours."""
     return f"{d.hour % 12 or 12} {'AM' if d.hour < 12 else 'PM'}"
+
+
+def when(t: datetime, now: datetime) -> str:
+    """When something will happen, from `now`: 'around 3 PM', 'tonight around 11 PM',
+    'overnight around 2 AM', 'tomorrow around 7 AM', 'Wednesday around 2 PM'."""
+    days, at = (t.date() - now.date()).days, f"around {hour_label(t)}".replace("12 AM", "midnight")
+    if (t.replace(tzinfo=None) - now.replace(tzinfo=None)).total_seconds() <= 3 * 3600:
+        return at
+    if days == 0:
+        return f"tonight {at}" if t.hour >= 18 and now.hour < 17 else at
+    if days == 1:
+        return f"overnight {at}" if t.hour < 5 else f"tomorrow {at}"
+    return f"{t.strftime('%A')} {at}"

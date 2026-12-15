@@ -19,6 +19,8 @@ struct LiveContext {
   std::function<const std::vector<uint32_t>*(const String& provider, const String& key)> lookup;
   // returns a fresh value from the live API, or nullptr to use the payload's own
   std::function<const LiveValue*(const String& key)> value;
+  // returns fresh train positions (and when they were fetched), or nullptr: the payload's own
+  std::function<const std::vector<TrainPos>*(uint32_t& stamp)> positions;
 };
 
 class Framebuffer {
@@ -29,6 +31,12 @@ class Framebuffer {
   void fill(int x, int y, int w, int h, bool black);
   void blit(int x, int y, const uint8_t* bits, int w, int h, bool black);  // set bits only
   void copy(int x, int y, const uint8_t* bits, int w, int h);              // opaque
+  void set(int x, int y, bool black) {
+    if (x < 0 || y < 0 || x >= EPD_W || y >= EPD_H) return;
+    uint8_t* b = buf_ + y * FB_STRIDE + (x >> 3);
+    if (black) *b |= 0x80 >> (x & 7);
+    else *b &= ~(0x80 >> (x & 7));
+  }
   int drawText(const Font& f, const uint8_t* blob, int x, int baseline, const char* utf8, bool black);
   static int measure(const Font& f, const char* utf8);
 

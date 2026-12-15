@@ -22,6 +22,7 @@ class Note(Module):
 
     ttl = 300
     icon = "newspaper"
+    private = True
 
     class Options(Module.Options):
         url: str = ""

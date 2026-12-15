@@ -50,13 +50,26 @@ The three buttons on top: **right** = next page, **left** = previous, **green** 
 refresh now and go home. Hold **green for 5 s** to change Wi-Fi. The display returns to
 the home page 10 minutes after a button press.
 
-1. **Home**: date and time; temperature, feels-like and precipitation, with what to wear in the
-   morning or a plain-language outlook ("Rain likely around 3 PM.") otherwise; status chips; the
-   7-day forecast; and, when relevant: Ride, Up Next, Muse, trains, your games, Strava, breaking news
+1. **Home**: date and time; temperature, feels-like and precipitation, with a note that looks
+   ahead: what to wear in the morning, what's coming during the day ("Snow likely around 3 PM.",
+   "Tonight: clear, low of 22°."), and in the evening tonight's weather and what to wear tomorrow;
+   status chips; the 7-day forecast; and, when relevant: Ride, Up Next, Muse, trains, your games,
+   Strava, breaking news
 2. **Weather**: current conditions, the 7-day list with temperature ranges, the next 24 hours as a
    curve, and Apple Weather-style tiles: feels like, precipitation, wind, humidity, UV, sunrise/sunset
-3. **Briefing**: top stories, Chicago news, sports headlines
-4. **Week**: the week's calendar, today's games league by league, almanac
+3. **Briefing**: top stories, Chicago news, and your teams' news
+4. **Week**: the week's calendar, your teams' games by day, almanac
+5. **Trains**: a live, top-down map of the CTA 'L'. A close-up of your stations (your lines
+   bold, hollow where they run underground, the river shaded), a card per station with its next
+   trains, and every line in Chicago on the right. Trains are arrows pointing the way they're
+   going, moved every minute from the live API (or straight from CTA Train Tracker without one);
+   with no fresh positions for 10 minutes they disappear rather than mislead. The map comes from
+   City of Chicago open data: rebuild it with `python tools/cta_map_data.py`.
+
+**Always current.** Forecast sentences are worked out for each of the next 18 hours, and
+the display switches them on the hour by itself, so a note never talks about a time that
+has passed, even if a build is late. Scores show only while they matter: live, starting
+soon, or the morning after. All text is at least 15 px.
 
 `python -m kitchen preview` writes PNGs of exactly what the panel will show (set up once with
 `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then use `.venv/bin/python`).
@@ -75,6 +88,7 @@ secrets** on GitHub (Settings → Secrets and variables → Actions):
 | `ICLOUD_CALENDAR_URL` | Calendar app → right-click a calendar → **Share Calendar… → Public Calendar** → copy the `webcal://` link. Several: separate with commas. |
 | `CTA_TRAIN_KEY` | Your CTA Train Tracker API key |
 | `CTA_WALK_MINUTES` | Optional: hide trains sooner than your walk to the station |
+| `CTA_STATIONS` | Optional: the stations to show, as map ids or names, comma separated (default: the nearest to home) |
 | `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`, `STRAVA_REFRESH_TOKEN` | Optional, for the Strava tile. Create an app at [strava.com/settings/api](https://www.strava.com/settings/api) with callback domain `localhost`, then run `python tools/strava_auth.py --github`, which fills in all three. |
 | `MUSE_FEED_URL`, `MUSE_FEED_TOKEN` | Optional, for the Muse tile: where Muse keeps its status file, and a read-only token. See [docs/MUSE.md](docs/MUSE.md). |
 | `LIVE_URL`, `LIVE_TOKEN` | Optional, for minute-by-minute scores and temperatures: your Worker's address, and a random password it shares with the display. See *4. Live data* below. |
@@ -107,6 +121,12 @@ On first boot the display shows Wi-Fi instructions: on your phone, join the
 To test without GitHub: `python -m kitchen serve`, then
 `python tools/provision.py --local` and flash. The device then pulls from your computer.
 
+**After this, no more cables.** Every push that changes `firmware/` runs the Firmware
+workflow: it builds the firmware, encrypts it with `DISPLAY_KEY` and publishes it as the
+`firmware` release. The display checks at start-up and every hour, installs only a newer
+build sealed with its own key, and restarts. If the new firmware can't draw a frame, the
+next restart goes back to the old one.
+
 ### 4. Live data (optional, free)
 
 A small [Cloudflare Worker](worker/src/index.js) keeps game scores, game clocks, the
@@ -128,13 +148,25 @@ requests a day.
 
 The display needs no changes: the next build tells it where the Worker is.
 
+### 5. Public page
+
+Every build also publishes a public view of the display at `https://<user>.github.io/<repo>/`:
+the page the display shows right now, framed like the device, with a button for each page
+(← → work too). It refreshes every minute.
+
+It's the same build drawn a second time without the personal tiles (calendar, ride, trains,
+Strava, Muse, notes) and without the display's indoor temperature; the other tiles take their
+space, as they do when a tile has nothing to show. To keep a new module off it, add
+`private = True` to its class; to hide a detail, check `ctx.public` in `render()`.
+
 ## Customising
 
 Everything is in [`config.yaml`](config.yaml): teams, news feeds, stations, quiet hours,
 and the page layouts (nested rows and columns of module slots). After an edit,
 `python -m kitchen preview` shows the result. Push, and the display picks it up.
 
-- **Teams**: `sports.teams` uses `league:team` with ESPN abbreviations or ids (`nfl:CHI`, `ncaaf:194`).
+- **Teams**: `sports.teams` uses `league:team` with ESPN abbreviations or ids (`nfl:CHI`, `ncaaf:194`),
+  most important first: when there isn't room for every game or story, the first teams win.
 - **Stations**: leave `trains.stations` empty for the nearest to home, or list names/map ids.
 - **New tiles**: see [docs/MODULES.md](docs/MODULES.md). A module is one Python file in `plugins/`.
   [`plugins/note.py`](plugins/note.py) is a complete example (a note you edit from your phone).
