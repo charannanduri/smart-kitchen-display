@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import shlex
 import time
@@ -25,10 +26,30 @@ ROOT = Path(__file__).resolve().parents[1]
 PREVIEW_SENSORS = {"in_temp": "70°", "in_rh": "41%", "batt": "100%"}
 
 
+
+LINK = re.compile(r"\b((?:https?|webcals?)://[^/\s'\"<>]+)[^\s'\"<>]*")
+
+
+class RedactLinks(logging.Filter):
+    """Cut every link in a log line down to its site: build logs are public in a public
+    repository, and GitHub hides a secret only as written, not a link made from one
+    (a webcal:// calendar fetched as https://, or an API key in a query string)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        text = record.getMessage()
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        record.msg, record.args = LINK.sub(r"\1/…", text), None
+        if record.exc_text:
+            record.exc_text = LINK.sub(r"\1/…", record.exc_text)
+        return True
+
 def _setup(args):
     from . import config, registry
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    for h in logging.getLogger().handlers:
+        h.addFilter(RedactLinks())
     registry.load_builtin()
     registry.load_plugins(ROOT / "plugins")
     cfg_path = Path(args.config)
