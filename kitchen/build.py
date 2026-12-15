@@ -280,9 +280,12 @@ def manifest_and_blob(app: AppConfig, result: BuildResult) -> tuple[dict, bytes]
 
 def _firmware_url(app: AppConfig) -> str:
     """Where the display looks for over-the-air updates: device.firmware_url, or in GitHub
-    Actions this repository's `firmware` release (.github/workflows/firmware.yml)."""
-    url = app.device.firmware_url or (f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/"
-                                      "firmware/" if os.environ.get("GITHUB_ACTIONS") else "")
+    Actions this repository's Pages site, where render.yml puts the `firmware` release
+    (Pages serves it directly; release downloads redirect, which the device can't follow)."""
+    url = app.device.firmware_url
+    if not url and os.environ.get("GITHUB_ACTIONS"):
+        owner, repo = os.environ["GITHUB_REPOSITORY"].split("/")
+        url = f"https://{owner}.github.io/{repo}/"
     return url if not url or url.endswith("/") else url + "/"
 
 

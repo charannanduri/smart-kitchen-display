@@ -123,7 +123,7 @@ To test without GitHub: `python -m kitchen serve`, then
 
 **After this, no more cables.** Every push that changes `firmware/` runs the Firmware
 workflow: it builds the firmware, encrypts it with `DISPLAY_KEY` and publishes it as the
-`firmware` release. The display checks at start-up and every hour, installs only a newer
+`firmware` release, which each build copies onto the site. The display checks at start-up and every hour, installs only a newer
 build sealed with its own key, and restarts. If the new firmware can't draw a frame, the
 next restart goes back to the old one.
 

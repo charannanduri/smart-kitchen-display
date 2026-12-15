@@ -1,6 +1,7 @@
 # Builds the display's firmware on every firmware change and publishes it, encrypted
-# with DISPLAY_KEY, as the `firmware` release. The display checks for a newer build,
-# verifies it, installs it and restarts: after the first USB flash, no more cables.
+# with DISPLAY_KEY, as the `firmware` release; render.yml copies it onto the site. The
+# display checks for a newer build there, verifies it, installs it and restarts: after
+# the first USB flash, no more cables.
 name: Firmware
 
 on:
@@ -11,6 +12,7 @@ on:
 
 permissions:
   contents: write   # to update the release
+  actions: write    # to publish it with the site now, rather than at the next build
 
 concurrency:
   group: firmware
@@ -58,3 +60,4 @@ jobs:
           gh release view firmware >/dev/null 2>&1 || gh release create firmware --title "Display firmware" \
             --notes "Encrypted with DISPLAY_KEY; the display updates itself from here." --latest=false
           gh release upload firmware out/firmware.bin out/firmware.ver --clobber
+          gh workflow run render.yml --ref main   # copies it to the site, where the display looks

@@ -73,6 +73,13 @@ jobs:
           fi
           .venv/bin/python -m kitchen build --out site
 
+      # The latest firmware (sealed with DISPLAY_KEY, see firmware.yml) goes on the site too:
+      # the display downloads it from here, with no redirect to follow.
+      - name: Add the firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download firmware -p 'firmware.*' -D site --clobber || echo "no firmware release yet"
+
       - uses: actions/cache/save@v6
         if: always()
         with:
