@@ -28,6 +28,12 @@ jobs:
   render:
     runs-on: ubuntu-24.04    # its own Python 3.12 runs the build: no setup step
     timeout-minutes: 10
+    # A failed build doesn't fail the run, so GitHub sends no email for it: the next
+    # build, 5 minutes later, usually catches up. The alert job below decides when it's
+    # worth an email.
+    continue-on-error: true
+    outputs:
+      published: ${{ steps.published.outputs.published }}
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url || steps.deploy-again.outputs.page_url }}
@@ -91,7 +97,7 @@ jobs:
           path: site
       # GitHub sometimes can't list the upload for a second or two after it's made, and
       # the deploy gives up at once ("No artifacts named github-pages"). Wait, then try
-      # once more; if that fails too, the run fails as before.
+      # once more; if that fails too, the build has failed.
       - id: deploy
         uses: actions/deploy-pages@v5
         continue-on-error: true
@@ -102,6 +108,56 @@ jobs:
       - id: deploy-again
         if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v5
+      - id: published
+        run: echo "published=true" >> "$GITHUB_OUTPUT"
+
+  # Fails the run, so GitHub emails you, only when something is really wrong: the
+  # display has gone STALE_MINUTES without new pages (several builds in a row failed).
+  # While that lasts, at most one more email every REMIND_HOURS.
+  alert:
+    needs: render
+    if: ${{ !cancelled() && needs.render.outputs.published != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    env:
+      STALE_MINUTES: 30
+      REMIND_HOURS: 6
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Email only if the display has gone stale
+        run: |
+          now=$(date +%s)
+          # How old are the pages the display has? It reads this same site.
+          site="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}"
+          generated=$(curl -fsS --max-time 20 "$site/status.json?t=$now" | jq -r '.generated // empty' || true)
+          made=0
+          if [ -n "$generated" ]; then made=$(date -d "$generated" +%s || echo 0); fi
+          age=$(( (now - made) / 60 ))
+          if [ "$made" -gt 0 ] && [ "$age" -lt "$STALE_MINUTES" ]; then
+            echo "::warning::This build failed, but the display has pages from $age min ago and the next build usually catches up. No email."
+            exit 0
+          fi
+          if [ "$made" -gt 0 ]; then
+            what="has had no new pages for $age minutes"
+          else
+            what="couldn't be checked: $site/status.json didn't answer"
+          fi
+
+          # Emailed about this outage already? Only this job fails a run, so find when it last did.
+          last=0
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/render.yml/runs?branch=$GITHUB_REF_NAME&status=failure&per_page=20" --jq '.workflow_runs[].id' || true)
+          for id in $runs; do
+            t=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --jq '.jobs[] | select(.name == "alert" and .conclusion == "failure") | .completed_at' || true)
+            if [ -n "$t" ]; then last=$(date -d "$t" +%s); break; fi
+          done
+          if [ "$last" -gt "$made" ] && [ $(( now - last )) -lt $(( REMIND_HOURS * 3600 )) ]; then
+            echo "::warning::The display $what. You were emailed at $(date -ud "@$last" '+%H:%M UTC'); another email after $REMIND_HOURS hours if it's still down."
+            exit 0
+          fi
+          echo "::error::The display $what. The render job's log in this run says why."
+          exit 1
 
   # Scheduled workflows in public repos stop after 60 days without commits.
   # Re-enabling ourselves once a day prevents that without noisy keep-alive commits.
