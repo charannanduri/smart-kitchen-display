@@ -33,6 +33,15 @@ The layout adapts to what there is to show:
   * `wrap_below: 600` on a columns node stacks its children as rows when the
     node is narrower than that (like CSS flex-wrap), so a tile can move from
     side-by-side to stacked when a neighbouring column disappears.
+  * `most: 3` on a rows node shows at most that many children with a priority.
+  * `rotate: 10` on a rows node: when its children with a priority of 0 or more
+    don't all fit (or there are more than `most`), they take turns: every 10
+    minutes the next one is sure of a place. A tile that is urgent right now
+    (Module.urgent: a game on, an event within the hour) keeps its place whatever
+    the turn. Negative priorities never take a turn: they show only when there's room.
+  * `extra: true` marks a filler: it shows only alongside other visible children
+    (and, with a negative priority, only when there's room), and doesn't keep its
+    row or column on the page by itself.
 
 Slots are drawn on a card (see Module.card) unless the node says `card: false`.
 """
@@ -46,7 +55,7 @@ from .canvas import Box
 from .theme import GAP
 
 LAYOUT_KEYS = {"module", "rows", "columns", "width", "height", "grow", "priority", "when", "wrap_below",
-               "card", "gap"}
+               "card", "gap", "rotate", "most", "extra"}
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
@@ -65,6 +74,9 @@ class Resolver(Protocol):
 
     def measure(self, node: dict, width: int) -> tuple[int, int] | None:
         """(minimum, preferred) outer height of a module slot at this width; None = no preference."""
+
+    def urgent(self, node: dict) -> bool:
+        """Does this module slot need to be seen right now (it then keeps its place)?"""
 
 
 # ------------------------------------------------------------------ conditions
@@ -134,7 +146,7 @@ class Solver:
             return False
         if "module" in node:
             return self.r.visible(node)
-        return any(self.visible(k) for k in _kids(node))
+        return any(self.visible(k) for k in _kids(node) if not k.get("extra"))
 
     def _stacked(self, node: dict, width: int) -> bool:
         if "rows" in node:
@@ -219,18 +231,46 @@ class Solver:
                 acc += share
         return [max(0, int(round(s))) for s in sizes]
 
-    def _fit(self, kids: list[dict], intrinsic: list, total: int, key: str, gap: int) -> tuple[list, list]:
+    def _turns(self, node: dict, kids: list[dict]) -> list[dict]:
+        """Priorities for this moment: urgent children first, then (with `rotate`) the one
+        whose turn it is, then the configured order."""
+        takers = [i for i, k in enumerate(kids) if float(k.get("priority", -1)) >= 0]
+        turn = None
+        if node.get("rotate") and takers:
+            step = int(self.now.timestamp() // (float(node["rotate"]) * 60))
+            turn = takers[step % len(takers)]
+        out = []
+        for i, k in enumerate(kids):
+            if "priority" in k:
+                urgent = "module" in k and getattr(self.r, "urgent", lambda n: False)(k)
+                k = {**k, "priority": float(k["priority"]) + (2000 if urgent else 1000 if i == turn else 0)}
+            out.append(k)
+        return out
+
+    def _fit(self, kids: list[dict], intrinsic: list, total: int, key: str, gap: int,
+             most: int | None = None) -> tuple[list, list]:
         """Leave out children that have a priority, lowest first (ties: last first), until the
-        minimums fit."""
+        minimums fit (and at most `most` of them are left). Extras come only when every
+        other child has its preferred size and there's still room."""
+        def size(k: dict, m, which: int) -> float:
+            kind, v = _spec(k.get(key))
+            return v if kind == "px" else (m[which] if m else 0)
+
+        extras = {j for j, k in enumerate(kids) if k.get("extra")}
+        if extras:
+            used = sum(size(kids[j], intrinsic[j], 1) + gap for j in range(len(kids)) if j not in extras) - gap
+            for j in sorted(extras, key=lambda j: -float(kids[j].get("priority", 0))):
+                if used + gap + size(kids[j], intrinsic[j], 0) <= total:
+                    used += gap + size(kids[j], intrinsic[j], 0)
+                    extras.discard(j)       # it fits: keep it
+            kids = [k for j, k in enumerate(kids) if j not in extras]
+            intrinsic = [m for j, m in enumerate(intrinsic) if j not in extras]
         kids, intrinsic = list(kids), list(intrinsic)
         while len(kids) > 1:
-            need = gap * (len(kids) - 1)
-            for k, m in zip(kids, intrinsic):
-                kind, v = _spec(k.get(key))
-                need += v if kind == "px" else (m[0] if m else 0)
-            if need <= total:
-                break
+            need = gap * (len(kids) - 1) + sum(size(k, m, 0) for k, m in zip(kids, intrinsic))
             optional = [j for j, k in enumerate(kids) if "priority" in k]
+            if need <= total and (most is None or len(optional) <= most):
+                break
             if not optional:
                 break
             i = min(optional, key=lambda j: (float(kids[j]["priority"]), -j))
@@ -259,8 +299,9 @@ class Solver:
             key = "height"
             if "columns" in node:  # wrapped: children size to their content
                 kids = [{**k, "height": k.get("height", "auto")} for k in kids]
+            kids = self._turns(node, kids)
             intrinsic = [None if _spec(k.get(key))[0] == "px" else self._intrinsic(k, box.w) for k in kids]
-            kids, intrinsic = self._fit(kids, intrinsic, box.h, key, gap)
+            kids, intrinsic = self._fit(kids, intrinsic, box.h, key, gap, node.get("most"))
             sizes = self._alloc(box.h, kids, key, gap, intrinsic)
             y = box.y
             for k, h in zip(kids, sizes):

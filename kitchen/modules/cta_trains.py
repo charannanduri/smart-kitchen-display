@@ -127,9 +127,15 @@ class CTATrains(Module):
     def visible(self, data, ctx) -> bool:
         return bool(data["rows"])
 
+    STATION_H = 24  # a station's name above its trains
+
+    def _height(self, rows: list[dict], single: bool) -> int:
+        return HEADER_H + self.ROW_H * len(rows) + (0 if single else self.STATION_H * len({r["map"] for r in rows})) - 6
+
     def measure(self, c: Canvas, width: int, data, ctx):
-        n = min(len(data["rows"]), self.options.max_rows)
-        return (HEADER_H + self.ROW_H * min(n, 2) - 6, HEADER_H + self.ROW_H * n - 6)
+        rows = data["rows"]
+        single = len({r["map"] for r in rows}) <= 1
+        return (self._height(self._pick(rows, 2), single), self._height(self._pick(rows, self.options.max_rows), single))
 
     @staticmethod
     def _pick(rows: list[dict], n: int) -> list[dict]:
@@ -145,28 +151,42 @@ class CTATrains(Module):
         return out[:n]
 
     def render(self, c: Canvas, box: Box, data, ctx) -> None:
+        """Your trains, under the name of each station (with one station, it's in the header):
+        the line, where it's going, and minutes until each of the next trains."""
         rows, stations = data["rows"], data["stations"]
-        single = len({r["station"] for r in rows}) <= 1
+        single = len({r["map"] for r in rows}) <= 1
+        walk = lambda s: f"{s['walk']} min walk" if s.get("walk") else None
         right = None
         if stations and single:
-            s = stations[0]
-            right = s["name"] + (f" · {s['walk']} min walk" if s.get("walk") else "")
+            s = next((s for s in stations if s["map"] == rows[0]["map"]), stations[0]) if rows else stations[0]
+            right = s["name"] + (f" · {walk(s)}" if walk(s) else "")
         inner = self.header(c, box, self.options.title, right)
         if self.options.api_key:
             ctx.live.provider("cta", {"key": self.options.api_key, "mapids": sorted({r["map"] for r in rows}),
                                       "poll": self.options.poll_seconds})
-        n = max(1, min(len(rows), self.options.max_rows, (inner.h + 8) // self.ROW_H))
+        fits = lambda k: self._height(self._pick(rows, k), single) - HEADER_H + 6 <= inner.h + 8
+        n = min(len(rows), self.options.max_rows)
+        while n > 1 and not fits(n):
+            n -= 1
+        shown = sorted(self._pick(rows, max(1, n)), key=lambda r: (r["dist"], r["rt"], min(r["times"])))
         badge_w = c.measure("Purple", "caption") + 18
         cd_w = 132
         y = inner.y - 6
-        for r in self._pick(rows, n):
+        last = None
+        for r in shown:
+            if not single and r["map"] != last:
+                s = next((s for s in stations if s["map"] == r["map"]), {"name": r["station"]})
+                sb = y + 17
+                w = c.text(inner.x, sb, s["name"], "footnote_strong")
+                if walk(s):
+                    c.text(inner.x + w + 8, sb, walk(s), "footnote")
+                y += self.STATION_H
+                last = r["map"]
             bl = y + 21
             _, name, _ = LINES.get(r["rt"], (r["rt"], r["rt"], ""))
             c.badge(inner.x, bl - 1, name, "caption", min_w=badge_w)
             dx = inner.x + badge_w + 10
-            w = c.text(dx, bl, r["dest"], "callout_strong", max_width=inner.r - cd_w - dx - 4)
-            if not single:
-                c.text(dx + w + 7, bl, r["station"], "footnote", max_width=max(0, inner.r - cd_w - dx - w - 11))
+            c.text(dx, bl, r["dest"], "callout_strong", max_width=inner.r - cd_w - dx - 4)
             ctx.live.countdown(Box(inner.r - cd_w, y + 2, cd_w, self.ROW_H - 4), bl + 1, r["times"],
                                style="value", rest_style="subhead_strong", unit_style="footnote",
                                source={"p": "cta", "m": r["map"], "s": r["stp"], "r": r["rt"]},

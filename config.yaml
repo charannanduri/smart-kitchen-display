@@ -45,7 +45,7 @@ modules:
     api_key: ${CTA_TRAIN_KEY}
     stations: ${CTA_STATIONS:-}      # map ids or names, comma separated; empty = the nearest to home
     nearest: 2
-    max_rows: 4
+    max_rows: 6
     walk_minutes: ${CTA_WALK_MINUTES:-0}
 
   sports:
@@ -123,10 +123,20 @@ pages:
                     - {module: weather, variant: now}
                   wrap_below: 560              # side by side once the right column is gone
                   height: auto
-                - {module: weather, variant: week, priority: -1}   # first to go when it's busy
+                # With the whole width (the right column has nothing to show): the next
+                # 24 hours beside the 7 days. Narrower, stacked: the 7 days only.
+                - columns:
+                    - {module: weather, variant: chart, width: 1.3fr, priority: -2}
+                    - {module: weather, variant: week}
+                  wrap_below: 560
+                  priority: -1                 # first to go when it's busy
             - width: 372
               # When it's busy, tiles shrink and then drop out by priority (lowest first).
-              # Only tiles with a priority can drop out.
+              # Only tiles with a priority can drop out. If more want in than fit (or than
+              # `most`), they take turns every `rotate` minutes; an urgent one (a game on,
+              # an event within the hour, time to leave, Muse needs you) keeps its place.
+              rotate: 10
+              most: 3
               rows:
                 - {module: ride, height: auto, priority: 4}
                 - {module: calendar, days: 2, height: auto, grow: 1, priority: 1}
@@ -134,6 +144,8 @@ pages:
                 - {module: trains, height: auto, priority: 3}
                 - {module: sports, variant: teams, height: auto, priority: 0}
                 - {module: strava, height: auto, priority: -1}
+                # Room to spare: the next 24 hours fill it (never in place of a tile)
+                - {module: weather, variant: chart, height: auto, priority: -3, extra: true}
         # Only for breaking news, and never stories about deaths. Otherwise it
         # disappears and the tiles above stretch down into its space.
         - {module: headlines, variant: ticker, only_breaking: true, avoid: [death], height: 36}

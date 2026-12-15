@@ -131,6 +131,16 @@ class _Slots:
             log.error("visible() of %s failed\n%s", node["module"], traceback.format_exc())
             return True
 
+    def urgent(self, node: dict) -> bool:
+        m, res = self.modules[node["module"]], self.results[node["module"]]
+        if res.data is None or res.setup:
+            return False
+        try:
+            return bool(m.urgent(res.data, self.ctx(node)))
+        except Exception:  # noqa: BLE001
+            log.error("urgent() of %s failed\n%s", node["module"], traceback.format_exc())
+            return False
+
     def measure(self, node: dict, width: int) -> tuple[int, int] | None:
         m, res = self.modules[node["module"]], self.results[node["module"]]
         card = self.card(node)

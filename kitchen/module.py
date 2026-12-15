@@ -127,6 +127,11 @@ class Module:
         """Is there anything worth showing right now? Hidden tiles give their space away."""
         return True
 
+    def urgent(self, data: Any, ctx: RenderContext) -> bool:
+        """Does this need to be seen right now? An urgent tile keeps its place when tiles
+        take turns (layout `rotate`) or space is short."""
+        return False
+
     def measure(self, c: Canvas, width: int, data: Any, ctx: RenderContext) -> int | tuple[int, int] | None:
         """Content height this tile would like at `width` (without card padding).
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 
 from kitchen import Box, Canvas, Module, fetch, register
 from kitchen.module import hm
@@ -73,6 +73,7 @@ class Sports(Module):
         news: bool = True                # the teams' headlines, for the `headlines` variant
         news_days: int = 2
         title: str = "Games"
+        rows: int = 2                    # the home tile: the game that matters now, then the next one
 
     async def fetch(self, ctx):
         now = datetime.now(timezone.utc)
@@ -212,10 +213,13 @@ class Sports(Module):
             return bool(data.get("headlines"))
         return bool(self._games(data, ctx, week=v == "week"))
 
+    def urgent(self, data, ctx) -> bool:
+        return ctx.slot.get("variant", "teams") == "teams" and any(g["state"] == "in" for g in self._games(data, ctx))
+
     def measure(self, c: Canvas, width: int, data, ctx):
         if ctx.slot.get("variant", "teams") == "teams":
-            n = len(self._games(data, ctx))
-            return (HEADER_H + self.ROW_H - 6, HEADER_H + self.ROW_H * min(n, 4) - 6)
+            n = len(self._home(data, ctx))
+            return (HEADER_H + self.ROW_H - 6, HEADER_H + self.ROW_H * n - 6)
         return None
 
     def render(self, c: Canvas, box: Box, data, ctx) -> None:
@@ -245,26 +249,29 @@ class Sports(Module):
                                   "a": g["away"]["id"]}]})
         return True
 
+    def _home(self, data, ctx) -> list[dict]:
+        """At most `rows` games for the home tile: the one that matters now (more only if
+        several are live), then your most important team's next game today or tomorrow.
+        The rest is on the week page."""
+        now_games = self._games(data, ctx)
+        live = [g for g in now_games if g["state"] == "in"]
+        shown = live[: self.options.rows] if live else now_games[:1]
+        if len(shown) < self.options.rows:
+            end = datetime.combine(ctx.now.date() + timedelta(days=2), time.min, ctx.tz)
+            nxt = [g for g in self._games(data, ctx, week=True)
+                   if g["state"] == "pre" and g not in shown and self._start(g, ctx.tz) < end]
+            shown += sorted(nxt, key=lambda g: (g["rank"], g["start"]))[: self.options.rows - len(shown)]
+        return shown
+
     def _teams(self, c: Canvas, box: Box, data, ctx) -> None:
-        games = self._games(data, ctx)
-        room = box.h - HEADER_H + 8
-        n = max(1, min(len(games), room // self.ROW_H))
-        shown = games[:n]
-        # given more room than today's games need (an otherwise empty column): what's next
-        k = (room - n * self.ROW_H - self.GROUP_H) // self.ROW_H
-        later = [g for g in self._games(data, ctx, week=True) if g not in shown][: max(0, k)]
+        games = self._home(data, ctx)
+        shown = games[: max(1, (box.h - HEADER_H + 8) // self.ROW_H)]
         live = sum(g["state"] == "in" for g in shown)
         inner = self.header(c, box, self.options.title, f"{live} live" if live else None)
         y = inner.y - 6
         for g in shown:
             self._game_row(c, inner, y + 21, g, ctx)
             y += self.ROW_H
-        if later:
-            c.text(inner.x, y + 17, "Coming Up", "footnote_strong")
-            y += self.GROUP_H
-            for g in sorted(later, key=lambda g: g["start"]):
-                self._game_row(c, inner, y + 21, g, ctx)
-                y += self.ROW_H
 
     def _week(self, c: Canvas, box: Box, data, ctx) -> None:
         """The days ahead: the most important games that fit, by day."""

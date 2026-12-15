@@ -146,6 +146,10 @@ class Calendar(Module):
     def visible(self, data, ctx) -> bool:
         return bool(self._upcoming(data, ctx))
 
+    def urgent(self, data, ctx) -> bool:
+        """An event (not all day) under way or starting within the hour."""
+        return any(not e["all_day"] and s - ctx.now <= timedelta(hours=1) for s, _, e in self._upcoming(data, ctx))
+
     def measure(self, c: Canvas, width: int, data, ctx):
         rows = self._plan(self._upcoming(data, ctx), ctx)
         h = lambda rs: HEADER_H + sum(self.GROUP_H if k == "group" else self.ROW_H for k, _ in rs) - 6

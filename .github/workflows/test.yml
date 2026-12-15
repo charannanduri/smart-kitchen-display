@@ -33,6 +33,7 @@ jobs:
           .venv/bin/python tests/test_pipeline.py
           .venv/bin/python tests/test_timed.py
           .venv/bin/python tests/test_public.py
+          .venv/bin/python tests/test_layout.py
           .venv/bin/python tests/test_firmware_seal.py
 
       # PlatformIO, its toolchain and libraries, reused until platformio.ini changes.

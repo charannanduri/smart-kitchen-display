@@ -14,6 +14,7 @@ Two more make it a good citizen of the adaptive layout:
 |---|---|
 | `visible(data, ctx)` | return `False` when there's nothing worth showing; the tile disappears and its neighbours grow into the space |
 | `measure(c, width, data, ctx)` | the content height it would like, as an `int` or a `(minimum, preferred)` pair; used for slots sized `height: auto` |
+| `urgent(data, ctx)` | return `True` when it must be seen now (a game on, an event within the hour); it then keeps its place when tiles take turns or space is short |
 
 And a few for modules that build on others or on rate-limited services:
 
@@ -108,8 +109,11 @@ Make `visible()` honest and the page sorts itself out. The built-in modules:
 
 - **calendar** shows only if an event is still to come in the slot's window (`days: 2` = today and tomorrow).
 - **sports** shows a game only while it matters: live, starting within `soon_hours` (or later today),
-  or finished within `final_hours`; the first teams in `teams` win when space is short.
-- **cta_trains** hides when no trains are predicted.
+  or finished within `final_hours`; the first teams in `teams` win when space is short. On home
+  (`variant: teams`) it's at most `rows: 2`: the game that matters now, then the next one today or
+  tomorrow. The Week page (`variant: week`) has the rest.
+- **cta_trains** hides when no trains are predicted. With two stations, each station's name heads its
+  trains; with one, it's in the header.
 - **cta_map** (the Trains page) draws the map at build time and leaves the trains to the device:
   `ctx.live.map(...)` sends a projection and marker shapes, and the device places each train
   from the live API's `pos` values every minute. Options: `stations`, `lines` (drawn bold),
@@ -120,6 +124,9 @@ Make `visible()` honest and the page sorts itself out. The built-in modules:
 - **ride** appears before a calendar event with a map pin that's too far to walk, until it starts.
 - **strava** shows a workout for 16 hours after it ends, and the week's totals Sunday evening and Monday morning.
 - **agent** (Muse) shows while something needs you or is in progress.
+
+Urgent now (`urgent()`): calendar, an event under way or within the hour; sports, a game on;
+ride, whenever it shows; agent, something needs you.
 
 A layout node can also be shown on a schedule: `when: {hours: "06:00-09:30", days: "mon-fri"}`.
 
@@ -160,6 +167,12 @@ Pages are trees of `rows` and `columns` (full reference at the top of
 - **`wrap_below: 560`** on a columns node stacks it as rows when it's narrower than that. The home
   page uses this to put the clock and the weather side by side once the right column disappears.
 - **`card: false`:** draw the slot directly on the page.
+- **`rotate: 10`** on a rows node: when its tiles with a priority (0 or more) don't all fit, they take
+  turns, and every 10 minutes the next one is sure of a place. Urgent tiles keep theirs.
+  **`most: 3`** shows at most that many tiles with a priority, even with room for more.
+- **`extra: true`:** a filler that shows only when the other tiles have all they want and there's
+  still room. It never pushes a tile out, and it doesn't keep its column on the page by itself.
+  The home page fills spare room with the next 24 hours.
 
 ## Live widgets (drawn by the device)
 

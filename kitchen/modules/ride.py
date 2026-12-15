@@ -123,6 +123,9 @@ class Ride(Module):
     def visible(self, data, ctx) -> bool:
         return self.trip(ctx) is not None
 
+    def urgent(self, data, ctx) -> bool:
+        return self.visible(data, ctx)  # it only shows when it's nearly time to leave
+
     def measure(self, c: Canvas, width: int, data, ctx):
         t = self.trip(ctx)
         if not t:

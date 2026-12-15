@@ -139,6 +139,9 @@ class Agent(Module):
     def visible(self, data, ctx) -> bool:
         return any(i["status"] != "done" for i in self._items(data, ctx))
 
+    def urgent(self, data, ctx) -> bool:
+        return any(i["status"] == "needs_you" for i in self._items(data, ctx))
+
     def _rows(self, c: Canvas, width: int, items: list[dict]) -> list[tuple[dict, list[str], int]]:
         rows = []
         for it in items:

@@ -53,8 +53,11 @@ the home page 10 minutes after a button press.
 1. **Home**: date and time; temperature, feels-like and precipitation, with a note that looks
    ahead: what to wear in the morning, what's coming during the day ("Snow likely around 3 PM.",
    "Tonight: clear, low of 22°."), and in the evening tonight's weather and what to wear tomorrow;
-   status chips; the 7-day forecast; and, when relevant: Ride, Up Next, Muse, trains, your games,
-   Strava, breaking news
+   status chips; the 7-day forecast; and, when relevant: Ride, Up Next, Muse, trains, your games
+   (the score that matters and the next game), Strava, breaking news. When more tiles want in than
+   fit, they take turns every 10 minutes, except one that's urgent (a game on, an event within the
+   hour). With nothing to show on the right, the clock and weather grow, and the next 24 hours
+   (temperature, with feels-like dashed) appear beside the 7 days.
 2. **Weather**: current conditions, the 7-day list with temperature ranges, the next 24 hours as a
    curve, and Apple Weather-style tiles: feels like, precipitation, wind, humidity, UV, sunrise/sunset
 3. **Briefing**: top stories, Chicago news, and your teams' news

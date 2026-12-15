@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import datetime, timedelta
 
 from kitchen import Box, Canvas, Module, fetch, register
@@ -86,6 +87,27 @@ TILES = {
 }
 NOTE_LINE = 21
 
+
+
+INTENSITY = {"Heavy", "Light", "Moderate", "Slight", "Dense", "Violent"}  # dropped when space is short
+
+def _dashed(dr, pts: list[tuple[float, float]], dash: float, gap: float, width: float) -> None:
+    """A dashed polyline: `dash` drawn, `gap` skipped, all along the path."""
+    on, left = True, dash
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        seg = math.hypot(x1 - x0, y1 - y0)
+        t = 0.0
+        while seg - t > 1e-6:
+            step = min(left, seg - t)
+            if on:
+                a, b = t / seg, (t + step) / seg
+                dr.line([(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a), (x0 + (x1 - x0) * b, y0 + (y1 - y0) * b)],
+                        fill=INK, width=round(width))
+            t += step
+            left -= step
+            if left <= 1e-6:
+                on = not on
+                left = dash if on else gap
 
 @register("weather")
 class Weather(Module):
@@ -382,7 +404,7 @@ class Weather(Module):
         if variant == "daily":
             return (200, 280)
         if variant == "chart":
-            return 150
+            return (136, 160)
         if variant == "tile":
             return (96, 110)
         return 128  # hourly
@@ -406,7 +428,11 @@ class Weather(Module):
 
         def condition(t: datetime, observed: bool) -> str:
             idx = self._hours(d, t)
-            return WMO.get(code if observed or not idx else int(h["weather_code"][idx[0]] or 0), "")
+            text = WMO.get(code if observed or not idx else int(h["weather_code"][idx[0]] or 0), "")
+            first, _, rest = text.partition(" ")
+            if rest and first in INTENSITY and c.measure(text, "headline") > sw:
+                return rest[:1].upper() + rest[1:]   # "Heavy Snow" -> "Snow" rather than "Heavy Sn…"
+            return text
 
         def high_low(t: datetime, observed: bool) -> str:
             k = self._day(d, t.date())
@@ -471,6 +497,8 @@ class Weather(Module):
         return w
 
     def _week(self, c: Canvas, box: Box, d, ctx) -> None:
+        if box.h >= 200 and box.w < 1.6 * box.h:  # tall and narrow (beside the chart): as a list
+            return self._daily(c, box, d, ctx)
         daily = d["daily"]
         n = min(7, len(daily["time"]))
         full = box.h >= 150
@@ -580,16 +608,23 @@ class Weather(Module):
                 c.rounded(Box(xn - 5, cy - 5, 11, 11), 6, fill=255, outline=0, width=2)
 
     def _chart(self, c: Canvas, box: Box, d, ctx) -> None:
-        """The next 24 hours as a temperature curve, with symbols and chances of rain."""
+        """The next 24 hours as a temperature curve (dashed: what it feels like, when that's
+        different), with symbols and chances of rain."""
         h = d["hourly"]
         idx = self._hours(d, ctx.now)[:25]
-        inner = self.header(c, box, "Next 24 Hours", icon="clock")
+
+        def series(key: str) -> list[float]:
+            out: list[float] = []
+            for i in idx:
+                v = (h.get(key) or [None] * (i + 1))[i]
+                out.append(v if v is not None else (out[-1] if out else 0))
+            return out
+
+        temps, feels = series("temperature_2m"), series("apparent_temperature")
+        show_feels = bool(idx) and max(abs(a - b) for a, b in zip(temps, feels)) >= 2
+        inner = self.header(c, box, "Next 24 Hours", "– – feels like" if show_feels else None, icon="clock")
         if len(idx) < 4:
             return
-        temps = []
-        for i in idx:
-            v = h["temperature_2m"][i]
-            temps.append(v if v is not None else (temps[-1] if temps else 0))
         probs = [h["precipitation_probability"][i] or 0 for i in idx]
         step = 3 if inner.w >= 380 else 4
         marks = list(range(0, len(idx), step))
@@ -606,14 +641,17 @@ class Weather(Module):
             if probs[j] >= 20:
                 c.text(x, inner.y + 55, f"{probs[j]}%", "footnote_strong", anchor="ms")
         top = inner.y + (55 if any_p else 41) + 30
-        bot = inner.b - 6
-        lo, hi = min(temps), max(temps)
+        bot = inner.b - (22 if show_feels else 6)
+        lo, hi = min(temps + (feels if show_feels else [])), max(temps + (feels if show_feels else []))
         span, mid = max(6.0, hi - lo), (hi + lo) / 2
         y_of = lambda v: (top + bot) / 2 - (v - mid) / span * (bot - top)
         pts = [(x_of(j), y_of(temps[j])) for j in range(len(idx))]
+        fpts = [(x_of(j), y_of(feels[j])) for j in range(len(idx))]
 
         def paint(dr, k):
             pp = [((x - inner.x) * k, (y - inner.y) * k) for x, y in pts]
+            if show_feels:
+                _dashed(dr, [((x - inner.x) * k, (y - inner.y) * k) for x, y in fpts], 7 * k, 5 * k, 2 * k)
             dr.line(pp, fill=INK, width=3 * k, joint="curve")
             for j in marks:
                 x, y = pp[j]
@@ -624,6 +662,8 @@ class Weather(Module):
         c.supersample(inner, paint)
         for j in marks:
             c.text(round(x_of(j)) + 1, round(y_of(temps[j])) - 11, _t(temps[j]), "callout_strong", anchor="ms")
+            if show_feels and temps[j] - feels[j] >= 3:  # below the dashed line, where it's clearly apart
+                c.text(round(x_of(j)) + 1, round(y_of(feels[j])) + 18, _t(feels[j]), "footnote", anchor="ms")
 
     def _tile(self, c: Canvas, box: Box, d, ctx) -> None:
         kind = ctx.slot.get("tile", "feels_like")
