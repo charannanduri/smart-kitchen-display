@@ -18,6 +18,13 @@ Widget types (keep in sync with firmware/src/live.cpp):
             minute from the live API's train positions (or the device's own CTA polling).
             The build's positions stand in until fresher ones arrive, and are dropped
             once they're 10 minutes old.
+  dot       Connection status in a corner: filled while the display is online (Wi-Fi up and
+            its last look for new pages answered), a ring while it isn't.
+  bar       Counts down to the next new pages along the bottom edge: full when a build
+            arrives, shorter each minute, empty when the next one is due.
+
+The preview draws dot and bar from `sensors`: "online" ("1" or "0", default "1") and
+"bar" ("start,end" in epoch seconds, default: a build that has just arrived).
 
 Template tokens:
   {h} {hh} {H} {HH} {mm} {ampm} {ap}       time
@@ -167,6 +174,70 @@ class LiveCycle:
             refs.append([len(blob), len(pack_1bit(fr))])
             blob.extend(pack_1bit(fr))
         return {"t": "cycle", "r": _r(self.box), "frames": refs, "every": self.every}
+
+
+# ------------------------------------------------------------------ status
+@dataclass
+class LiveDot:
+    box: Box        # square: its side is the dot's diameter
+    line: int = 2   # the ring's thickness (offline)
+
+    def manifest(self) -> dict:
+        return {"t": "dot", "r": _r(self.box), "lw": self.line}
+
+
+@dataclass
+class LiveBar:
+    box: Box
+
+    def manifest(self) -> dict:
+        return {"t": "bar", "r": _r(self.box)}
+
+
+def dot_pixels(d: int, line: int, online: bool) -> list[tuple[int, int]]:
+    """(column, row) of the black pixels of the status dot in its d x d box: a disc
+    online, a ring `line` thick offline (firmware: renderWidget)."""
+    inner = d - 2 * line
+    out = []
+    for j in range(d):
+        for i in range(d):
+            r2 = (2 * i + 1 - d) ** 2 + (2 * j + 1 - d) ** 2  # doubled, from the centre
+            if r2 <= d * d and (online or r2 > inner * inner):
+                out.append((i, j))
+    return out
+
+
+def bar_width(width: int, now: int, start: int, end: int) -> int:
+    """How much of the countdown bar is filled at `now`: the share of start..end (new pages
+    arrived..the next are due) still to go, taken at the start of the minute so the bar
+    only moves with the device's minute redraw (firmware: renderWidget)."""
+    if end <= start:
+        return 0
+    q = now - now % 60
+    left = min(max(end - q, 0), end - start)
+    return width * left // (end - start)
+
+
+def status_state(sensors: dict | None, now: int) -> tuple[bool, int, int]:
+    """(online, bar start, bar end) for a preview: from `sensors`, else online with a
+    build that has just arrived (a full bar)."""
+    s = sensors or {}
+    start, end = (int(v) for v in s["bar"].split(",")) if s.get("bar") else (now, now + 1)
+    return s.get("online", "1") == "1", start, end
+
+
+def draw_status(w: "LiveDot | LiveBar", image: Image.Image, now: int, sensors: dict | None) -> None:
+    online, start, end = status_state(sensors, now)
+    b = w.box
+    image.paste(WHITE, (b.x, b.y, b.x + b.w, b.y + b.h))
+    px = image.load()
+    if isinstance(w, LiveDot):
+        for i, j in dot_pixels(b.w, w.line, online):
+            px[b.x + i, b.y + j] = BLACK
+    else:
+        fill = bar_width(b.w, now, start, end)
+        if fill:
+            image.paste(BLACK, (b.x, b.y, b.x + fill, b.y + b.h))
 
 
 # ------------------------------------------------------------------ train maps
@@ -391,6 +462,18 @@ class LiveLayer:
         self.widgets.append(w)
         return w
 
+    def dot(self, box: Box, line: int = 2) -> LiveDot:
+        """Connection status (see LiveDot)."""
+        w = LiveDot(box, line)
+        self.widgets.append(w)
+        return w
+
+    def bar(self, box: Box) -> LiveBar:
+        """A countdown to the next new pages (see LiveBar)."""
+        w = LiveBar(box)
+        self.widgets.append(w)
+        return w
+
     def cycle(self, box: Box, frames: list[Image.Image], every: int = 60) -> LiveCycle:
         w = LiveCycle(box, frames, every)
         self.widgets.append(w)
@@ -424,6 +507,9 @@ class LiveLayer:
     def preview(self, c: Canvas, widgets: list[Any], now: datetime, sensors: dict[str, str] | None = None) -> None:
         """Draw widgets exactly as the firmware would (firmware/src/live.cpp)."""
         for w in widgets:
+            if isinstance(w, (LiveDot, LiveBar)):
+                draw_status(w, c.image, int(now.timestamp()), sensors)
+                continue
             if isinstance(w, LiveMap):
                 draw_map(w, c.image, self.fonts[w.font] if w.font else None, w.current(now.timestamp()))
                 continue

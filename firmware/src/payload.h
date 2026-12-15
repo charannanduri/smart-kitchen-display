@@ -20,7 +20,7 @@ struct Font {
   const Glyph* find(uint32_t cp) const;
 };
 
-enum class WidgetType : uint8_t { Text, Countdown, Cycle, Map };
+enum class WidgetType : uint8_t { Text, Countdown, Cycle, Map, Dot, Bar };
 
 // A train on a map: where it is (1e-5 degrees), which way it's heading (degrees,
 // 0 = north, clockwise) and on which line (an index into ROUTES).
@@ -87,6 +87,8 @@ struct Widget {
   std::vector<MapOverlay> overlays;
   std::vector<TrainPos> positions;             // the build's
   uint32_t seen = 0;                           // ...observed at
+  // dot (connection status): the ring's thickness when offline
+  uint8_t lw = 2;
   // runtime: what is currently drawn, so we only refresh on change
   String drawn;
 };

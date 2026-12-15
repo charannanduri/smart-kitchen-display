@@ -236,8 +236,16 @@ def render_pages(app: AppConfig, modules: dict[str, Module], results: dict[str, 
                 c.clear(box)
                 m.render_message(c, box, title, "Couldn't draw this tile.")
         # Device-side "Last update 3:12 PM" note in the bottom margin; blank while builds arrive.
-        live.text(Box(W // 2, H - M + 1, W // 2 - M, M - 2), H - 4, "footnote", "{stale}", font="stale",
-                  align="right")
+        # (It sits just above the countdown bar; when it shows, the bar has long run out.)
+        bar = app.device.refresh_bar
+        live.text(Box(W // 2, H - M + 1, W // 2 - M, M - 2 - max(0, bar - 1)), H - 4, "footnote", "{stale}",
+                  font="stale", align="right")
+        if not public:  # the display's own status: the public page isn't a display
+            if bar:
+                live.bar(Box(0, H - bar, W, bar))  # the very bottom edge
+            if app.device.wifi_dot:
+                d = 8
+                live.dot(Box(W - (M + d) // 2, (M - d) // 2, d, d))  # centred in the top-right corner
         pages.append((page.id, c, live.widgets[start:]))
 
     live.fonts.build()

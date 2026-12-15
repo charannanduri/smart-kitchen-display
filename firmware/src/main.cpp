@@ -46,13 +46,23 @@ RTC_DATA_ATTR static int rtcPage = 0;  // survives deep sleep (battery mode)
 RTC_DATA_ATTR static time_t lastFirmwareCheck = 0;
 
 static int page = 0;
-static uint32_t lastCheckMs = 0, lastCtaMs = 0, lastPosMs = 0, lastLiveMs = 0, pageChangedMs = 0, lastClimateMs = 0, lastBatteryMs = 0;
+static uint32_t lastCtaMs = 0, lastPosMs = 0, lastLiveMs = 0, pageChangedMs = 0, lastClimateMs = 0, lastBatteryMs = 0;
 static time_t lastFullRefresh = 0;
 static int lastMinute = -1;
 static bool wasQuiet = false;
 static bool rtcNeedsWrite = false;
 static bool liveDirty = false;
 static LiveContext ctx;
+
+// Looking for new pages. The server builds them every `check` seconds, so once new ones
+// arrive the next look is a little before they're due, then every RETRY_S until they're
+// there: the display locks onto the server's rhythm and picks each build up within about
+// RETRY_S. The bar at the bottom counts down to when they're due.
+constexpr uint32_t EARLY_S = 30, RETRY_S = 30, LATE_S = 120;
+enum class Look : uint8_t { Failed, Same, New };
+static Look lastLook = Look::Failed;
+static bool reachable = false;  // the last look got an answer
+static uint32_t nextLookMs = 0;
 
 // ---------------------------------------------------------------- panel I/O
 static void remember() {
@@ -156,6 +166,7 @@ static bool pollLive() {
 
 static void updateContext() {
   ctx.now = time(nullptr);
+  ctx.online = net::connected() && reachable;
   if (payload) {
     ctx.fahrenheit = payload->settings.fahrenheit;
     ctx.generated = payload->settings.generated;
@@ -272,8 +283,38 @@ static bool loadCached() {
   return true;
 }
 
-// Fetch the latest build. Returns true if a new one was installed and drawn.
+// When to look for new pages next (see Look).
+static void scheduleLook() {
+  uint32_t every = payload ? payload->settings.checkSeconds : DEFAULT_CHECK_S;
+  uint32_t early = min(EARLY_S, every / 4);
+  time_t now = time(nullptr), due = ctx.barEnd;
+  uint32_t wait;
+  if (lastLook == Look::New) wait = every - early;
+  else if (due && now + (time_t)early < due) wait = due - early - now;          // not due yet
+  else if (due && now < due + (time_t)LATE_S) wait = RETRY_S;                    // due: any moment now
+  else wait = LATE_S;                                                            // late, or not known yet
+  nextLookMs = millis() + wait * 1000UL;
+}
+
+// New pages have arrived: the bar starts again, running out when the next are due.
+static void restartBar() {
+  ctx.barStart = time(nullptr);
+  ctx.barEnd = payload->settings.battery ? ctx.barStart  // asleep between looks: no bar
+                                         : ctx.barStart + payload->settings.checkSeconds;
+}
+
+static bool fetchBuild(bool force);
+
+// Fetch the latest build. Returns true if one was installed and drawn.
 static bool checkForUpdate(bool force) {
+  bool drawn = fetchBuild(force);
+  scheduleLook();
+  return drawn;
+}
+
+static bool fetchBuild(bool force) {
+  lastLook = Look::Failed;
+  reachable = false;
   if (!keyOk || !net::connected()) return false;
   board::led(true);
   Download d;
@@ -281,12 +322,16 @@ static bool checkForUpdate(bool force) {
   board::led(false);
   if (r == FetchResult::NotModified) {
     Serial.println("[update] not modified");
+    lastLook = Look::Same;
+    reachable = true;
     return false;
   }
   if (r == FetchResult::Error) {
     Serial.printf("[update] failed: %s\n", d.error.c_str());
     return false;
   }
+  reachable = true;
+  lastLook = Look::Same;
   // keep a copy on flash so a reboot (or an outage) still shows the last build
   File f = LittleFS.open("/payload.new", "w");
   if (f) { f.write(d.data, d.len); f.close(); }
@@ -305,8 +350,10 @@ static bool checkForUpdate(bool force) {
   File e = LittleFS.open("/etag.txt", "w");
   if (e) { e.print(etag); e.close(); }
   bool first = payload == nullptr;
+  if (first || np->settings.generated != payload->settings.generated) lastLook = Look::New;
   delete payload;
   payload = np;
+  if (lastLook == Look::New) restartBar();
   Serial.printf("[update] new build %lu (%u bytes, %u pages)\n", (unsigned long)payload->settings.generated,
                 (unsigned)d.len, (unsigned)payload->pages.size());
   applySettings();
@@ -448,7 +495,6 @@ void setup() {
                  "It will appear here automatically.");
   }
   checkFirmware();
-  lastCheckMs = millis();
   pageChangedMs = millis();
 
   if (payload && payload->settings.battery) goToSleep(payload->settings.wakeMinutes);
@@ -464,12 +510,10 @@ void loop() {
     Serial.println("[time] RTC updated from NTP");
   }
 
-  uint32_t checkMs = (payload ? payload->settings.checkSeconds : DEFAULT_CHECK_S) * 1000UL;
   time_t now = time(nullptr);
   bool quiet = net::timeValid() && inQuietHours(now);
 
-  if (!quiet && millis() - lastCheckMs > checkMs) {
-    lastCheckMs = millis();
+  if (!quiet && (int32_t)(millis() - nextLookMs) >= 0) {
     checkForUpdate(false);
     checkFirmware();
   }

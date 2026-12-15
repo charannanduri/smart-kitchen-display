@@ -22,7 +22,7 @@ from kitchen import config, registry  # noqa: E402
 from kitchen.build import fetch_all, instantiate, manifest_and_blob, render_pages  # noqa: E402
 from kitchen.config import Live  # noqa: E402
 from kitchen.fetch import StateStore  # noqa: E402
-from kitchen.live import LiveMap, LiveText, clip_span, draw_map  # noqa: E402
+from kitchen.live import LiveBar, LiveDot, LiveMap, LiveText, clip_span, draw_map  # noqa: E402
 from kitchen.payload import seal  # noqa: E402
 
 from device_sim import Device  # noqa: E402
@@ -58,6 +58,52 @@ def test_device_matches_preview():
         img = dev.page_image(i, now, SENSORS)
         diff = ImageChops.difference(img.convert("L"), page.preview.convert("L")).getbbox()
         assert diff is None, f"page {page.id}: device render differs from preview in {diff}"
+
+
+def test_status():
+    """Every page has the Wi-Fi dot (top right) and the countdown bar (bottom edge), the
+    public page neither; the device draws them from its own state."""
+    app, result, now = build()
+    key = secrets.token_bytes(32)
+    manifest, blob = manifest_and_blob(app, result)
+    dev = Device(seal(manifest, blob, key), key)
+    W, H = app.display.width, app.display.height
+    t0 = int(now.timestamp()) // 60 * 60
+    for i, page in enumerate(result.pages):
+        dot = next(w for w in page.widgets if isinstance(w, LiveDot))
+        bar = next(w for w in page.widgets if isinstance(w, LiveBar))
+        assert (bar.box.x, bar.box.y, bar.box.w, bar.box.h) == (0, H - 2, W, 2), bar.box
+        assert dot.box.x + dot.box.w <= W and dot.box.y >= 0 and dot.box.x >= W - app.display.margin, dot.box
+        cx, cy = dot.box.x + dot.box.w // 2 - 1, dot.box.y + dot.box.h // 2 - 1
+        pv = page.preview.convert("L")
+        assert pv.getpixel((cx, cy)) == 0, "online: a filled dot"
+        assert all(pv.getpixel((x, H - 1)) == 0 for x in range(W)), "a build that just arrived: a full bar"
+        # offline, 2 of 5 minutes gone: a ring, and the bar 3/5 long
+        st = {**SENSORS, "online": "0", "bar": f"{t0},{t0 + 300}"}
+        img = dev.page_image(i, datetime.fromtimestamp(t0 + 130, now.tzinfo), st).convert("L")
+        assert img.getpixel((cx, cy)) == 255 and img.getpixel((cx, dot.box.y)) == 0, "offline: a ring"
+        row = [img.getpixel((x, H - 1)) for x in range(W)]
+        assert row == [0] * 480 + [255] * (W - 480), "bar: 3/5 left"
+        # once the next pages are due: empty
+        img = dev.page_image(i, datetime.fromtimestamp(t0 + 330, now.tzinfo), st).convert("L")
+        assert all(img.getpixel((x, H - 1)) == 255 for x in range(W)), "due: an empty bar"
+    # the device's state changes those boxes and nothing else
+    later = datetime.fromtimestamp(t0 + 200, now.tzinfo)
+    for i, page in enumerate(result.pages):
+        a = dev.page_image(i, later, SENSORS).convert("L")
+        b = dev.page_image(i, later, {**SENSORS, "online": "0", "bar": f"{t0},{t0 + 300}"}).convert("L")
+        diff = ImageChops.difference(a, b)
+        assert diff.getbbox(), "offline and partway: something must change"
+        for w in page.widgets:
+            if isinstance(w, (LiveDot, LiveBar)):
+                diff.paste(0, (w.box.x, w.box.y, w.box.x + w.box.w, w.box.y + w.box.h))
+        assert diff.getbbox() is None, f"page {page.id}: the status changed pixels at {diff.getbbox()}"
+    os.environ.setdefault("KITCHEN_DEMO", "1")
+    modules = instantiate(app)
+    results = asyncio.run(fetch_all(app, modules, StateStore(Path("/nonexistent/state.bin")), now))
+    public = render_pages(app, modules, results, now, public=True)
+    for page in public.pages:
+        assert not any(isinstance(w, (LiveDot, LiveBar)) for w in page.widgets), page.id
 
 
 def test_live_values():
@@ -165,9 +211,11 @@ def test_wrong_key_rejected():
 
 if __name__ == "__main__":
     test_device_matches_preview()
+    test_status()
     test_live_values()
     test_train_map()
     test_train_positions_requested()
     test_wrong_key_rejected()
-    print("ok: device simulation matches the preview pixel-for-pixel; live values stay in their boxes; "
+    print("ok: device simulation matches the preview pixel-for-pixel; status dot and bar; "
+          "live values stay in their boxes; "
           "train markers match and stay on their maps; wrong keys are rejected")

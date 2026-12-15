@@ -20,7 +20,10 @@ location:
   longitude: ${HOME_LON:--87.6309}
 
 device:
-  check_minutes: 2           # how often the display looks for a new build
+  check_minutes: 5           # how often new pages are built (the Worker starts a build every 5 min);
+                             # the display looks for each one just as it's due
+  wifi_dot: true             # top-right corner: filled while online, a ring while offline
+  refresh_bar: 2             # px along the bottom edge, counting down to the next new pages (0: off)
   full_refresh_minutes: 60   # full refresh (brief flash) to clear e-paper ghosting
   quiet_hours: ["00:30", "05:30"]
   page_timeout_minutes: 10   # after a button press, return to the first page

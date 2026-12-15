@@ -15,6 +15,8 @@ struct LiveContext {
   float tempC = 0, rh = 0;
   int batteryPct = -1;
   uint32_t generated = 0;
+  bool online = false;              // Wi-Fi up and the last look for new pages answered (dot)
+  time_t barStart = 0, barEnd = 0;  // new pages arrived .. the next are due (bar)
   // returns fresh live times for a widget source, or nullptr to use the payload's own
   std::function<const std::vector<uint32_t>*(const String& provider, const String& key)> lookup;
   // returns a fresh value from the live API, or nullptr to use the payload's own

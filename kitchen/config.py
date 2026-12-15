@@ -39,7 +39,8 @@ class Display(_Strict):
 
 
 class Device(_Strict):
-    check_minutes: int = Field(5, ge=1, description="how often the device checks for a new build")
+    check_minutes: int = Field(5, ge=1, description="how often new pages are built (the server's schedule); "
+                                                    "the display looks for each just as it's due")
     full_refresh_minutes: int = Field(60, ge=5, description="full (flashing) refresh to clear ghosting")
     quiet_hours: list[str] | None = Field(None, description='["23:30", "05:30"]: no refreshes overnight')
     page_timeout_minutes: int = Field(10, ge=1, description="return to the first page after a button press")
@@ -47,6 +48,9 @@ class Device(_Strict):
     battery_wake_minutes: int = 30
     firmware_url: str = Field("", description="where over-the-air updates are published (firmware.yml); "
                                               "empty: USB only")
+    wifi_dot: bool = Field(True, description="a dot in the top-right corner: filled online, a ring offline")
+    refresh_bar: int = Field(2, ge=0, le=8, description="px: a bar along the bottom edge counting down to "
+                                                        "the next new pages; 0 = none")
 
 
 class Live(_Strict):

@@ -254,6 +254,10 @@ bool Payload::load(uint8_t* data, size_t len, const uint8_t key[32], String& err
           if (tp.route >= 0) w.positions.push_back(tp);
         }
         w.seen = wo["seen"] | 0;
+      } else if (strcmp(t, "dot") == 0 || strcmp(t, "bar") == 0) {
+        w.type = t[0] == 'd' ? WidgetType::Dot : WidgetType::Bar;
+        w.lw = wo["lw"] | 2;
+        if (w.w <= 0 || w.h <= 0) continue;
       } else {
         continue;  // unknown widget type from a newer server: ignore gracefully
       }

@@ -375,6 +375,34 @@ bool renderWidget(Framebuffer& fb, const Payload& p, Widget& w, const LiveContex
     w.drawn = key;
     return true;
   }
+  if (w.type == WidgetType::Dot) {  // a disc online, a ring offline (kitchen/live.py dot_pixels)
+    String key = ctx.online ? "1" : "0";
+    if (!force && key == w.drawn) return false;
+    fb.fill(w.x, w.y, w.w, w.h, false);
+    int d = w.w, inner = d - 2 * w.lw;
+    for (int j = 0; j < d; j++)
+      for (int i = 0; i < d; i++) {
+        int dx = 2 * i + 1 - d, dy = 2 * j + 1 - d, r2 = dx * dx + dy * dy;  // doubled, from the centre
+        if (r2 <= d * d && (ctx.online || r2 > inner * inner)) fb.set(w.x + i, w.y + j, true);
+      }
+    w.drawn = key;
+    return true;
+  }
+  if (w.type == WidgetType::Bar) {  // the share of the wait for new pages still to go (kitchen/live.py bar_width)
+    int fill = 0;
+    if (ctx.barEnd > ctx.barStart) {
+      int64_t span = (int64_t)ctx.barEnd - ctx.barStart;
+      int64_t left = (int64_t)ctx.barEnd - (int64_t)(ctx.now - ctx.now % 60);  // as of the minute: moves with the clock
+      left = left < 0 ? 0 : (left > span ? span : left);
+      fill = (int)(w.w * left / span);
+    }
+    String key(fill);
+    if (!force && key == w.drawn) return false;
+    fb.fill(w.x, w.y, w.w, w.h, false);
+    if (fill) fb.fill(w.x, w.y, fill, w.h, true);
+    w.drawn = key;
+    return true;
+  }
   if (w.type == WidgetType::Cycle) {
     size_t idx = (size_t)((ctx.now / w.every) % w.frames.size());
     String key(idx);

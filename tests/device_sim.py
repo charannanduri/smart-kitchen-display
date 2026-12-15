@@ -136,6 +136,15 @@ class Device:
             self._blit(fb, x, y, self.blob[off:off + n], bw, bh, True)
         elif w["t"] == "map":
             self._map(fb, w, now)
+        elif w["t"] in ("dot", "bar"):  # status: online / the bar's start and end, as `sensors` give them
+            from kitchen.live import bar_width, dot_pixels, status_state
+            online, start, end = status_state(sensors, int(now.timestamp()))
+            self._fill(fb, x, y, bw, bh, False)
+            if w["t"] == "dot":
+                for i, j in dot_pixels(bw, w.get("lw", 2), online):
+                    self._set(fb, x + i, y + j, True)
+            else:
+                self._fill(fb, x, y, bar_width(bw, int(now.timestamp()), start, end), bh, True)
 
     # -- train maps (mirror renderMap() in render.cpp)
     def _map(self, fb, w, now):

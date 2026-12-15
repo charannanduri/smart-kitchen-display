@@ -74,6 +74,12 @@ the display switches them on the hour by itself, so a note never talks about a t
 has passed, even if a build is late. Scores show only while they matter: live, starting
 soon, or the morning after. All text is at least 15 px.
 
+**At a glance.** A small dot in the top-right corner is filled while the display is online
+and turns into a ring when it isn't. A thin bar along the bottom edge counts down to the
+next new pages: full when they arrive, shorter each minute, empty when the next are due.
+The display learns when builds land and looks for each one as it's due, so new pages show
+up within about half a minute. (`device.wifi_dot`, `device.refresh_bar` in config.yaml.)
+
 `python -m kitchen preview` writes PNGs of exactly what the panel will show (set up once with
 `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then use `.venv/bin/python`).
 
