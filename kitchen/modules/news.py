@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import calendar as _cal
 import html
 import re
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-
-import feedparser
+from email.utils import parsedate_to_datetime
 
 from kitchen import Box, Canvas, Module, fetch, register
 from kitchen.module import hm
@@ -39,8 +38,37 @@ def _words(t: str) -> set[str]:
 
 
 def _clean(s: str) -> str:
-    s = re.sub(r"\s+", " ", html.unescape(_TAG.sub(" ", s or ""))).strip()
+    s = re.sub(r"\s+", " ", _TAG.sub(" ", html.unescape(s or ""))).strip()
     return re.sub(r"(?<=[a-z]),(?=[A-Z])", ", ", s)  # feeds sometimes drop the space: "Majors,Star"
+
+
+def _epoch(s: str) -> int | None:
+    """RSS (RFC 822) or Atom (ISO 8601) date -> epoch seconds."""
+    try:
+        d = parsedate_to_datetime(s)
+    except (TypeError, ValueError):
+        try:
+            d = datetime.fromisoformat(s.strip())
+        except ValueError:
+            return None
+    return int((d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp())
+
+
+def parse_feed(raw: bytes, limit: int = 30) -> list[dict]:
+    """RSS 2.0 and Atom entries as {title, summary, ts}."""
+    out = []
+    for e in ET.fromstring(raw).iter():
+        if e.tag.rsplit("}", 1)[-1] not in ("item", "entry"):
+            continue
+        f: dict[str, str] = {}
+        for c in e:  # first of each child tag, namespaces dropped
+            f.setdefault(c.tag.rsplit("}", 1)[-1], "".join(c.itertext()))
+        when = f.get("pubDate") or f.get("published") or f.get("date") or f.get("updated")
+        out.append({"title": f.get("title", ""), "ts": _epoch(when) if when else None,
+                    "summary": f.get("description") or f.get("summary") or f.get("content", "")})
+        if len(out) == limit:
+            break
+    return out
 
 
 class FeedSpec(Module.Options):
@@ -70,20 +98,15 @@ class News(Module):
     async def fetch(self, ctx):
         async def one(f: FeedSpec):
             try:
-                r = await fetch.get(ctx.http, f.url, retries=1)
-            except Exception:  # noqa: BLE001 - one dead feed shouldn't empty the tile
+                entries = parse_feed((await fetch.get(ctx.http, f.url, retries=1)).content)
+            except Exception:  # noqa: BLE001 - one dead or broken feed shouldn't empty the tile
                 return []
-            parsed = feedparser.parse(r.content)
             items = []
-            for e in parsed.entries[:30]:
-                t = e.get("published_parsed") or e.get("updated_parsed")
-                ts = _cal.timegm(t) if t else None
-                title = _clean(e.get("title", ""))
-                source = f.name
+            for e in entries:
+                title, source = _clean(e["title"]), f.name
                 if " - " in title and "news.google" in f.url:  # Google News: "Headline - Publisher"
                     title, source = title.rsplit(" - ", 1)
-                items.append({"title": title, "source": source, "ts": ts,
-                              "summary": _clean(e.get("summary", ""))[:400]})
+                items.append({"title": title, "source": source, "ts": e["ts"], "summary": _clean(e["summary"])[:400]})
             return items
 
         lists = await asyncio.gather(*(one(f) for f in self.options.feeds))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 
 from kitchen import Box, Canvas, Module, fetch, register
@@ -127,29 +128,24 @@ class Weather(Module):
             "wind_speed_unit": "mph" if imperial else "kmh",
             "precipitation_unit": "inch" if imperial else "mm",
         }
-        data = await fetch.get_json(ctx.http, "https://api.open-meteo.com/v1/forecast", params=params)
-        out = {"current": data["current"], "hourly": data["hourly"], "daily": data["daily"], "aqi": None,
-               "alerts": []}
-        if self.options.air_quality:
+        async def optional(on: bool, url: str, **kw) -> dict:  # garnish: never fails the tile
             try:
-                aq = await fetch.get_json(ctx.http, "https://air-quality-api.open-meteo.com/v1/air-quality",
-                                          params={"latitude": loc.latitude, "longitude": loc.longitude,
-                                                  "current": "us_aqi"}, retries=0)
-                out["aqi"] = aq.get("current", {}).get("us_aqi")
-            except Exception:  # noqa: BLE001 - optional garnish
-                pass
-        if self.options.alerts:
-            try:
-                al = await fetch.get_json(ctx.http, "https://api.weather.gov/alerts/active",
-                                          params={"point": f"{loc.latitude:.4f},{loc.longitude:.4f}"},
-                                          headers={"Accept": "application/geo+json"}, retries=0)
-                for f in al.get("features", [])[:3]:
-                    p = f.get("properties", {})
-                    out["alerts"].append({"event": p.get("event"), "ends": p.get("ends") or p.get("expires"),
-                                          "severity": p.get("severity")})
+                return await fetch.get_json(ctx.http, url, retries=0, **kw) if on else {}
             except Exception:  # noqa: BLE001
-                pass
-        return out
+                return {}
+
+        data, aq, al = await asyncio.gather(
+            fetch.get_json(ctx.http, "https://api.open-meteo.com/v1/forecast", params=params),
+            optional(self.options.air_quality, "https://air-quality-api.open-meteo.com/v1/air-quality",
+                     params={"latitude": loc.latitude, "longitude": loc.longitude, "current": "us_aqi"}),
+            optional(self.options.alerts, "https://api.weather.gov/alerts/active",
+                     params={"point": f"{loc.latitude:.4f},{loc.longitude:.4f}"},
+                     headers={"Accept": "application/geo+json"}))
+        alerts = [f.get("properties", {}) for f in al.get("features", [])[:3]]
+        return {"current": data["current"], "hourly": data["hourly"], "daily": data["daily"],
+                "aqi": aq.get("current", {}).get("us_aqi"),
+                "alerts": [{"event": p.get("event"), "ends": p.get("ends") or p.get("expires"),
+                            "severity": p.get("severity")} for p in alerts]}
 
     # ------------------------------------------------------------------ helpers
     @staticmethod

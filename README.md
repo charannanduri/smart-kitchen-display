@@ -58,7 +58,8 @@ the home page 10 minutes after a button press.
 3. **Briefing**: top stories, Chicago news, sports headlines
 4. **Week**: the week's calendar, today's games league by league, almanac
 
-`python -m kitchen preview` writes PNGs of exactly what the panel will show.
+`python -m kitchen preview` writes PNGs of exactly what the panel will show (set up once with
+`python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then use `.venv/bin/python`).
 
 ## Setup
 
@@ -103,7 +104,7 @@ pio device monitor                 # optional: watch the logs
 On first boot the display shows Wi-Fi instructions: on your phone, join the
 **Kitchen-Display-Setup** network and pick your home Wi-Fi.
 
-To test without GitHub: `cd server && python -m kitchen serve`, then
+To test without GitHub: `python -m kitchen serve`, then
 `python tools/provision.py --local` and flash. The device then pulls from your computer.
 
 ### 4. Live data (optional, free)
@@ -114,7 +115,8 @@ temperature and train times current every minute, and starts the GitHub build ev
 schedule gets to them. Cloudflare's free plan is plenty: the display makes about 1,440
 requests a day.
 
-1. Create a free account at [cloudflare.com](https://dash.cloudflare.com/sign-up).
+1. Create a free account at [cloudflare.com](https://dash.cloudflare.com/sign-up), verify
+   your email address, and pick a workers.dev subdomain (dashboard → Workers & Pages).
 2. In `worker/`: `npm install`, then `npx wrangler login` and `npx wrangler deploy`. It
    prints the Worker's address, `https://kitchen-live.<account>.workers.dev`.
 3. Make a random password (`python -c "import secrets; print(secrets.token_hex(24))"`) and
@@ -130,7 +132,7 @@ The display needs no changes: the next build tells it where the Worker is.
 
 Everything is in [`config.yaml`](config.yaml): teams, news feeds, stations, quiet hours,
 and the page layouts (nested rows and columns of module slots). After an edit,
-`cd server && python -m kitchen preview` shows the result. Push, and the display picks it up.
+`python -m kitchen preview` shows the result. Push, and the display picks it up.
 
 - **Teams**: `sports.teams` uses `league:team` with ESPN abbreviations or ids (`nfl:CHI`, `ncaaf:194`).
 - **Stations**: leave `trains.stations` empty for the nearest to home, or list names/map ids.
@@ -141,16 +143,17 @@ and the page layouts (nested rows and columns of module slots). After an edit,
 
 ```
 config.yaml                 what's on the screen, and where
-server/kitchen/             renderer: modules, layout, typography, payload
+requirements.txt            Python packages for the renderer
+kitchen/                    renderer: modules, layout, typography, payload
   modules/                  built-in tiles (weather, calendar, cta_trains, sports, news, …)
   render/                   canvas, theme (type scale), icons, layout, glyph atlases
-server/tests/               end-to-end test incl. a Python port of the device renderer
 plugins/                    your own modules, auto-loaded
+tests/                      end-to-end test incl. a Python port of the device renderer
 firmware/                   PlatformIO project for the reTerminal E1001
+worker/                     Cloudflare Worker: live scores, temps, trains; starts builds
 tools/provision.py          writes the device's secrets.h
 tools/backup_flash.sh       backs up the device's original firmware
-worker/                     Cloudflare Worker: live scores, temps, trains; starts builds
-.github/workflows/render.yml  build + publish
+.github/workflows/          render.yml builds + publishes; test.yml checks every push
 ```
 
 ## Troubleshooting

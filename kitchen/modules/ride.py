@@ -9,20 +9,13 @@ QR code opens the Uber (or Lyft) app with the destination filled in.
 """
 from __future__ import annotations
 
-import math
 from datetime import datetime, timedelta
 from typing import Literal
 from urllib.parse import quote
 
 from kitchen import Box, Canvas, Module, register
-from kitchen.module import hm
+from kitchen.module import hm, miles
 from kitchen.render.theme import HEADER_H
-
-
-def miles_between(a: tuple[float, float], b: tuple[float, float]) -> float:
-    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
-    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
-    return 3958.8 * 2 * math.asin(math.sqrt(h))
 
 
 def qr(c: Canvas, x: int, y: int, data: str, module: int = 2) -> int:
@@ -86,14 +79,14 @@ class Ride(Module):
                 continue                    # already started
             if to_start > o.lookahead_minutes:
                 return None
-            miles = miles_between(home, tuple(e["geo"]))
-            if not o.min_miles <= miles <= o.max_miles:
+            dist = miles(home, tuple(e["geo"]))
+            if not o.min_miles <= dist <= o.max_miles:
                 continue
-            drive = round(4 + miles * 1.3 / o.mph * 60)   # streets aren't straight lines
+            drive = round(4 + dist * 1.3 / o.mph * 60)   # streets aren't straight lines
             leave = start - timedelta(minutes=drive + o.pickup_minutes)
             if (leave - ctx.now).total_seconds() / 60 > o.show_minutes:
                 return None                 # too early to think about it
-            return {"event": e, "start": start, "miles": miles, "drive": drive, "leave": leave}
+            return {"event": e, "start": start, "miles": dist, "drive": drive, "leave": leave}
         return None
 
     def _why(self, ctx) -> str:

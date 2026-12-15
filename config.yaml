@@ -6,7 +6,7 @@
 #  keys) belongs there, never in this file — the repository is public.
 #
 #  Add a module:   define it under `modules:` then place it in a page layout.
-#  List modules:   python -m kitchen modules     (run inside server/)
+#  List modules:   python -m kitchen modules
 # ─────────────────────────────────────────────────────────────────────────────
 
 display:
@@ -104,7 +104,7 @@ modules:
 pages:
   # Tiles appear only when they have something to show (no events, no games,
   # no trains: no tile), and the rest of the page grows into the space.
-  # Layout reference: server/kitchen/render/layout.py
+  # Layout reference: kitchen/render/layout.py
 
   # Page 1: the everyday glance. The device returns here after a button press.
   - id: home

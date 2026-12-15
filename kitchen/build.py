@@ -95,8 +95,7 @@ class _Slots:
         res = self.results[node["module"]]
         opts = {k: v for k, v in node.items() if k != "module"}
         return RenderContext(now=self.now, tz=self.app.tz, app=self.app, live=live or LiveLayer(), page=self.page,
-                             slot=opts, stale=res.stale, fetched_at=res.at,
-                             peers={mid: r.data for mid, r in self.results.items()})
+                             slot=opts, stale=res.stale, peers={mid: r.data for mid, r in self.results.items()})
 
     def card(self, node: dict) -> bool:
         m = self.modules[node["module"]]

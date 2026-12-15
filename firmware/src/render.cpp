@@ -163,7 +163,7 @@ struct Seg {
   String text;
 };
 
-// Twin of countdown_segments() in server/kitchen/live.py
+// Twin of countdown_segments() in kitchen/live.py
 std::vector<Seg> countdownSegments(const Widget& w, const std::vector<uint32_t>& times, time_t now) {
   std::vector<long> mins;
   for (uint32_t t : times) {
@@ -189,7 +189,7 @@ std::vector<Seg> countdownSegments(const Widget& w, const std::vector<uint32_t>&
   return segs;
 }
 
-// Twin of text_layout() in server/kitchen/live.py: a fresh live value if there is one
+// Twin of text_layout() in kitchen/live.py: a fresh live value if there is one
 // and it fits the box, otherwise the build's value.
 struct TextLayout {
   String text;

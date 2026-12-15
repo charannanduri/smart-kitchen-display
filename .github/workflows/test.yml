@@ -1,5 +1,6 @@
 # Checks every change: renders all pages with demo data, encrypts, then decodes the
-# payload with a Python port of the firmware and requires a pixel-exact match.
+# payload with a Python port of the firmware and requires a pixel-exact match; and
+# compiles the firmware.
 name: Test
 
 on:
@@ -12,23 +13,33 @@ permissions:
 
 jobs:
   pipeline:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+
+      - id: venv
+        uses: actions/cache@v6
         with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: server/requirements.txt
-      - run: pip install -r server/requirements.txt
+          path: .venv
+          key: venv-ubuntu-24.04-py3.12-${{ hashFiles('requirements.txt') }}
+      - if: steps.venv.outputs.cache-hit != 'true'
+        run: python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt
+
       - name: Device simulation matches preview
-        working-directory: server
         env:
           KITCHEN_DEMO: "1"
-        run: python tests/test_pipeline.py
+        run: .venv/bin/python tests/test_pipeline.py
+
+      # PlatformIO, its toolchain and libraries, reused until platformio.ini changes.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/kitchen-display/pio/libdeps
+          key: pio-${{ hashFiles('firmware/platformio.ini') }}
       - name: Firmware compiles
         run: |
-          pip install platformio
+          [ -x ~/.platformio/penv/bin/pio ] || { python3 -m venv ~/.platformio/penv && ~/.platformio/penv/bin/pip install -q platformio; }
           cp firmware/include/secrets.example.h firmware/include/secrets.h
-          cd firmware && pio run
+          cd firmware && ~/.platformio/penv/bin/pio run

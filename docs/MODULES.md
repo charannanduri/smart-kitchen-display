@@ -62,7 +62,7 @@ pages:
         - ...
 ```
 
-Run `cd server && python -m kitchen preview` and open `preview/preview-home.png`.
+Run `python -m kitchen preview` and open `preview/preview-home.png`.
 `python -m kitchen modules` lists every module type and its options.
 
 ## Look and feel
@@ -73,7 +73,7 @@ family, a strict type ramp. The layout draws the card and its padding for you
 things that sit directly on the page, like the clock, or override
 `has_card(slot)` to decide per variant.
 
-Text styles live in `server/kitchen/render/theme.py`, named after Apple's:
+Text styles live in `kitchen/render/theme.py`, named after Apple's:
 
 | style | use |
 |---|---|
@@ -146,7 +146,7 @@ Per-slot options from the layout (anything that isn't a layout key) arrive in
 ## Layout
 
 Pages are trees of `rows` and `columns` (full reference at the top of
-`server/kitchen/render/layout.py`):
+`kitchen/render/layout.py`):
 
 - **Sizes:** `240` (px), `2fr` (a share of what's left), or `auto` (the module's own `measure()`).
 - **`grow: 1`:** leftover space goes to this child; otherwise the last child stretches, so edges line up.
@@ -194,5 +194,5 @@ can produce, in the requested style.
 
 Adding a new widget *type* or live *provider* means touching the firmware too
 (`firmware/src/render.cpp`, `firmware/src/net.cpp`) and its Python twin in
-`server/kitchen/live.py`. `server/tests/test_pipeline.py` checks that the twins agree
+`kitchen/live.py`. `tests/test_pipeline.py` checks that the twins agree
 pixel for pixel.

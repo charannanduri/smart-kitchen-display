@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import math
 import os
 from datetime import datetime
 
 from kitchen import Box, Canvas, Module, SetupNeeded, fetch, register
+from kitchen.module import miles
 from kitchen.render.theme import HEADER_H
 
 STOPS_URL = "https://data.cityofchicago.org/resource/8pix-ypme.json?$limit=1000"
@@ -14,14 +14,6 @@ LINES = {  # Train Tracker route code -> (badge, name, dataset column)
     "G": ("GRN", "Green", "g"), "Org": ("ORG", "Orange", "o"), "P": ("PRP", "Purple", "p"),
     "Pink": ("PINK", "Pink", "pnk"), "Y": ("YEL", "Yellow", "y"),
 }
-
-
-def _miles(lat1, lon1, lat2, lon2) -> float:
-    r = 3958.8
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp, dl = p2 - p1, math.radians(lon2 - lon1)
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * r * math.asin(math.sqrt(a))
 
 
 @register("cta_trains")
@@ -55,7 +47,7 @@ class CTATrains(Module):
             m["desc"] = r["station_descriptive_name"]
         loc = ctx.location
         for m in by_map.values():
-            m["dist"] = _miles(loc.latitude, loc.longitude, m["lat"], m["lon"])
+            m["dist"] = miles((loc.latitude, loc.longitude), (m["lat"], m["lon"]))
         wanted = [s.strip() for s in self.options.stations if s.strip()]
         if wanted:
             out = []

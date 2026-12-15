@@ -42,7 +42,7 @@ def _when(v) -> datetime | None:
     if not v:
         return None
     try:
-        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        d = datetime.fromisoformat(str(v))
         return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
     except ValueError:
         return None

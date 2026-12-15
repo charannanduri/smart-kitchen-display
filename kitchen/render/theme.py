@@ -13,7 +13,7 @@ Apple-platform software and forbids redistribution (this repository is public).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -39,9 +39,6 @@ class Style:
     upper: bool = False
     tabular: bool = False        # tabular figures, so columns of numbers line up
     feat: tuple[str, ...] = ()   # extra OpenType features, e.g. ("case",) centres colons on digits
-
-    def with_(self, **kw) -> "Style":
-        return replace(self, **kw)
 
     @property
     def pil(self) -> ImageFont.FreeTypeFont:
@@ -127,7 +124,6 @@ def style(name: str | Style) -> Style:
 # ---------------------------------------------------------------------------
 # Spacing and surfaces
 # ---------------------------------------------------------------------------
-MARGIN = 16        # page edge
 GAP = 12           # between cards
 CARD_RADIUS = 16
 CARD_STROKE = 2

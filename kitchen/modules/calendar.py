@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 
 import icalendar
 import recurring_ical_events
 
 from kitchen import Box, Canvas, Module, SetupNeeded, fetch, register
+from kitchen.module import hm
 from kitchen.render.theme import HEADER_H
 
 
@@ -37,8 +38,17 @@ def _geo(ev) -> list[float] | None:
     return None
 
 
-def _fmt_time(d: datetime) -> tuple[str, str]:
-    return f"{d.hour % 12 or 12}:{d.minute:02d}", ("a" if d.hour < 12 else "p")
+_EVENT = re.compile(r"BEGIN:VEVENT.*?END:VEVENT\r?\n", re.S)
+_DATES = re.compile(r"^(?:DTSTART|DTEND|RECURRENCE-ID)[^:\r\n]*:(\d{8})", re.M)
+
+
+def _drop_past(text: str, since: str) -> str:
+    """Remove one-off events that ended before `since` (YYYYMMDD) before parsing: most of a
+    long-lived calendar is history, and parsing it is the slow part. Repeating events stay."""
+    def keep(m: re.Match) -> str:
+        ev = m.group(0)
+        return ev if "\nRRULE" in ev or "\nRDATE" in ev or any(d >= since for d in _DATES.findall(ev)) else ""
+    return _EVENT.sub(keep, text)
 
 
 @register("calendar")
@@ -72,7 +82,7 @@ class Calendar(Module):
         events = []
         for url in urls:
             text = await fetch.get_text(ctx.http, url)
-            cal = icalendar.Calendar.from_ical(text)
+            cal = icalendar.Calendar.from_ical(_drop_past(text, (start - timedelta(days=2)).strftime("%Y%m%d")))
             cal_name = str(cal.get("X-WR-CALNAME", ""))
             for ev in recurring_ical_events.of(cal).between(start, end):
                 if str(ev.get("STATUS", "")).upper() == "CANCELLED":
@@ -167,7 +177,7 @@ class Calendar(Module):
             elif s <= now:
                 c.badge(inner.x, bl - 1, "Now", "caption", pad_x=8)
             else:
-                c.text(time_r, bl, f"{s.hour % 12 or 12}:{s.minute:02d}", "num_strong", anchor="rs")
+                c.text(time_r, bl, hm(s, ampm=False), "num_strong", anchor="rs")
                 c.text(time_r + 3, bl, "AM" if s.hour < 12 else "PM", "footnote")
             title = e["title"]
             if e["all_day"] and (en.date() - s.date()).days > 1:

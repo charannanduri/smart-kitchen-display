@@ -5,7 +5,6 @@ its output with the server's preview proves the wire format, offsets and bit pac
 """
 from __future__ import annotations
 
-import time as _time
 from datetime import datetime
 
 from PIL import Image

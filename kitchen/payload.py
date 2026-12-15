@@ -14,29 +14,34 @@ import json
 import os
 import struct
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
 MAGIC_ENC = b"KDP1"
 MAGIC_PLAIN = b"KDP0"
+
+
+def encrypt(key: bytes, data: bytes, aad: bytes) -> bytes:
+    """nonce[12] | AES-256-GCM(data) | tag[16]"""
+    nonce = os.urandom(12)
+    return nonce + AESGCM(key).encrypt(nonce, data, aad)
+
+
+def decrypt(key: bytes, data: bytes, aad: bytes) -> bytes:
+    return AESGCM(key).decrypt(data[:12], data[12:], aad)
 
 
 def seal(manifest: dict, blob: bytes, key: bytes | None) -> bytes:
     m = json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode()
     plain = b"KDPL" + struct.pack("<I", len(m)) + m + blob
-    if key is None:
-        return MAGIC_PLAIN + plain
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    if len(key) != 32:
-        raise ValueError("display key must be 32 bytes (64 hex chars)")
-    nonce = os.urandom(12)
-    return MAGIC_ENC + nonce + AESGCM(key).encrypt(nonce, plain, MAGIC_ENC)
+    return MAGIC_PLAIN + plain if key is None else MAGIC_ENC + encrypt(key, plain, MAGIC_ENC)
 
 
 def open_(data: bytes, key: bytes | None) -> tuple[dict, bytes]:
     """Inverse of seal(); used by tests and `kitchen inspect`."""
     if data[:4] == MAGIC_ENC:
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         if key is None:
             raise ValueError("payload is encrypted; need the display key")
-        plain = AESGCM(key).decrypt(data[4:16], data[16:], MAGIC_ENC)
+        plain = decrypt(key, data[4:], MAGIC_ENC)
     elif data[:4] == MAGIC_PLAIN:
         plain = data[4:]
     else:

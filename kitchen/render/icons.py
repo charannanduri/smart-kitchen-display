@@ -397,9 +397,6 @@ def symbol(c: Canvas, box: Box, name: str, fill: int = 0) -> None:
     c.image.paste(fill, (sq.x, sq.y, sq.r, sq.b), mask)
 
 
-glyph = symbol  # backwards compatible name
-
-
 def compass(c: Canvas, box: Box, from_deg: float) -> None:
     """A wind compass: a ring with ticks, N at the top, and an arrow along the wind's path."""
     sq, size = _square(box)

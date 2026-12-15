@@ -1,10 +1,12 @@
 """End-to-end: build with demo data, encrypt, then decode like the device and compare pixels.
 
-    cd server && python -m pytest -q        (or: python tests/test_pipeline.py)
+    python tests/test_pipeline.py
 """
 from __future__ import annotations
 
 import asyncio
+import functools
+import json
 import os
 import secrets
 import sys
@@ -18,16 +20,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from kitchen import config, registry  # noqa: E402
 from kitchen.build import fetch_all, instantiate, manifest_and_blob, render_pages  # noqa: E402
+from kitchen.config import Live  # noqa: E402
 from kitchen.fetch import StateStore  # noqa: E402
+from kitchen.live import LiveText  # noqa: E402
 from kitchen.payload import seal  # noqa: E402
 
 from device_sim import Device  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 SENSORS = {"in_temp": "70°", "in_rh": "41%", "batt": "100%"}
 
 
+@functools.cache
 def build(now=None):
+    """One build (demo data), shared by the tests."""
     os.environ.setdefault("KITCHEN_DEMO", "1")
     registry.load_builtin()
     registry.load_plugins(ROOT / "plugins")
@@ -57,13 +63,8 @@ def test_device_matches_preview():
 def test_live_values():
     """With a live API, the device asks it for the temperature, and a fresh value
     replaces the build's inside that widget's box and nowhere else."""
-    import json
-    from kitchen.live import LiveText
-    os.environ.update(LIVE_URL="https://live.example", LIVE_TOKEN="t")
-    try:
-        app, result, now = build()
-    finally:
-        os.environ.pop("LIVE_URL"), os.environ.pop("LIVE_TOKEN")
+    app, result, now = build()
+    app = app.model_copy(update={"live": Live(url="https://live.example", token="t")})
     key = secrets.token_bytes(32)
     manifest, blob = manifest_and_blob(app, result)
     live = manifest["prov"]["live"]

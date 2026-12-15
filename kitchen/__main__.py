@@ -15,12 +15,11 @@ import json
 import logging
 import os
 import secrets
-import sys
 import time
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 PREVIEW_SENSORS = {"in_temp": "70°", "in_rh": "41%", "batt": "100%"}
 
 

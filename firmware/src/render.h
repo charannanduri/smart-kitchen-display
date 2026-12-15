@@ -1,5 +1,5 @@
-// Framebuffer compositing and live widgets. Mirrors server/kitchen/live.py and
-// server/kitchen/render/atlas.py so device output matches the server preview.
+// Framebuffer compositing and live widgets. Mirrors kitchen/live.py and
+// kitchen/render/atlas.py so device output matches the server preview.
 #pragma once
 #include <Arduino.h>
 #include <functional>

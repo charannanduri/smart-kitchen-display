@@ -76,20 +76,24 @@ class Sports(Module):
         mine: dict[str, dict] = {}
         my_ids: set[tuple[str, str]] = set()
 
+        async def schedule(path: str, team: str, stype: str) -> dict:
+            try:
+                return await fetch.get_json(ctx.http, f"{BASE}{path}/teams/{team.lower()}/schedule",
+                                            params={"seasontype": stype} if stype else {})
+            except Exception:  # noqa: BLE001
+                return {}
+
         async def team_sched(spec: str):
             league, team = spec.split(":", 1)
             path = LEAGUES[league][0]
             types = ["2", "3"] if league in ("ncaaf", "nfl", "ncaam", "nba", "nhl", "mlb") else [""]
-            for stype in types:
-                q = {"seasontype": stype} if stype else {}
-                try:
-                    d = await fetch.get_json(ctx.http, f"{BASE}{path}/teams/{team.lower()}/schedule", params=q)
-                except Exception:  # noqa: BLE001
+            for d in await asyncio.gather(*(schedule(path, team, t) for t in types)):
+                if not d:
                     continue
                 tid = str(d.get("team", {}).get("id", team))
                 my_ids.add((league, tid))
                 for e in d.get("events", []):
-                    when = datetime.fromisoformat(e["date"].replace("Z", "+00:00"))
+                    when = datetime.fromisoformat(e["date"])
                     if lo <= when <= hi:
                         g = _game(e, league)
                         mine[g["id"]] = g
@@ -103,18 +107,18 @@ class Sports(Module):
             return [{"league": LEAGUES[league][1], "headline": a.get("headline", ""),
                      "published": a.get("published", "")} for a in d.get("articles", [])]
 
-        await asyncio.gather(*(team_sched(t) for t in self.options.teams))
         team_leagues = {t.split(":", 1)[0] for t in self.options.teams}
-        boards = dict(await asyncio.gather(*(scoreboard(lg) for lg in sorted(team_leagues | set(self.options.leagues)))))
+        _, boards, news_lists = await asyncio.gather(  # everything at once
+            asyncio.gather(*(team_sched(t) for t in self.options.teams)),
+            asyncio.gather(*(scoreboard(lg) for lg in sorted(team_leagues | set(self.options.leagues)))),
+            asyncio.gather(*(news(lg) for lg in self.options.leagues), return_exceptions=True))
+        boards = dict(boards)
         # live scoreboards are fresher than team schedules
         for lg, games in boards.items():
             for g in games:
                 if g["id"] in mine:
                     mine[g["id"]] = g
-        heads = []
-        for chunk in await asyncio.gather(*(news(lg) for lg in self.options.leagues), return_exceptions=True):
-            if isinstance(chunk, list):
-                heads += chunk
+        heads = [h for chunk in news_lists if isinstance(chunk, list) for h in chunk]
         heads.sort(key=lambda a: a["published"], reverse=True)
         for g in mine.values():
             g["mine"] = [side for side in ("home", "away") if (g["league"], g[side].get("id")) in my_ids]
@@ -127,7 +131,7 @@ class Sports(Module):
 
     @staticmethod
     def _start(g: dict, tz) -> datetime:
-        return datetime.fromisoformat(g["start"].replace("Z", "+00:00")).astimezone(tz)
+        return datetime.fromisoformat(g["start"]).astimezone(tz)
 
     def _relevant(self, g: dict, now: datetime) -> bool:
         """Live, on today, or finished within the last `final_hours` (last night's result at breakfast)."""

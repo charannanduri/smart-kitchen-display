@@ -155,7 +155,7 @@ class Strava(Module):
         out = []
         for a in data.get("activities") or []:
             try:
-                out.append((datetime.fromisoformat(a["start"].replace("Z", "+00:00")).astimezone(ctx.tz), a))
+                out.append((datetime.fromisoformat(a["start"]).astimezone(ctx.tz), a))
             except (KeyError, ValueError, AttributeError):
                 continue
         return sorted(out, key=lambda x: x[0])

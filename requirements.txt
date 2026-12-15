@@ -4,7 +4,5 @@ pyyaml>=6.0
 pydantic>=2.6
 icalendar>=5.0
 recurring-ical-events>=2.2
-feedparser>=6.0
 cryptography>=42
-python-dateutil>=2.9
 segno>=1.6

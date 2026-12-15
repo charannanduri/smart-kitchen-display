@@ -24,6 +24,7 @@ Drop it in plugins/ (or kitchen/modules/), add it to config.yaml, done.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -75,7 +76,6 @@ class RenderContext:
     page: str
     slot: dict[str, Any] = field(default_factory=dict)  # per-slot options from the layout (e.g. variant)
     stale: bool = False                                  # data is a cached fallback
-    fetched_at: datetime | None = None
     peers: dict[str, Any] = field(default_factory=dict)  # other modules' data by id (see Module.uses)
 
 
@@ -169,6 +169,13 @@ def hm(d: datetime, *, ampm: bool = True, space: bool = True) -> str:
     if not ampm:
         return t
     return f"{t}{' ' if space else ''}{'AM' if d.hour < 12 else 'PM'}"
+
+
+def miles(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Great-circle distance between two (lat, lon) points."""
+    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 3958.8 * 2 * math.asin(math.sqrt(h))
 
 
 def hour_label(d: datetime) -> str:

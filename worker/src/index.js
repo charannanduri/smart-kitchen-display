@@ -74,7 +74,7 @@ async function json(url) {
 }
 
 // ---------------------------------------------------------------- games (ESPN)
-// Mirrors Sports._status() and the score styling in server/kitchen/modules/sports.py.
+// Mirrors Sports._status() and the score styling in kitchen/modules/sports.py.
 export async function game(g) {
   const [sport, league] = String(g.lg).split("/");
   const id = encodeURIComponent(g.id);

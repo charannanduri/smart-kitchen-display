@@ -1,5 +1,5 @@
 // The server's build: pages (bitmaps), glyph atlases and live widgets.
-// Format is documented in server/kitchen/payload.py.
+// Format is documented in kitchen/payload.py.
 #pragma once
 #include <Arduino.h>
 #include <ArduinoJson.h>

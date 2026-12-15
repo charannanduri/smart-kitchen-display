@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
+
+from .payload import decrypt, encrypt
 
 USER_AGENT = "kitchen-display/1.0 (e-paper dashboard; +https://github.com/)"
 
@@ -22,21 +23,20 @@ def client() -> httpx.AsyncClient:
 
 
 async def get(http: httpx.AsyncClient, url: str, *, retries: int = 2, **kw) -> httpx.Response:
-    last: Exception | None = None
+    """GET, retrying network errors, 5xx and 429 (not other 4xx), then raising."""
     for attempt in range(retries + 1):
+        last = attempt == retries
         try:
             r = await http.get(url, **kw)
-            if r.status_code >= 500 or r.status_code == 429:
-                raise httpx.HTTPStatusError(f"{r.status_code} from {r.url.host}", request=r.request, response=r)
-            r.raise_for_status()
-            return r
-        except (httpx.TransportError, httpx.HTTPStatusError) as e:
-            last = e
-            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500 and e.response.status_code != 429:
-                break
-            await asyncio.sleep(0.8 * (attempt + 1))
-    assert last is not None
-    raise last
+        except httpx.TransportError:
+            if last:
+                raise
+        else:
+            if last or not (r.status_code >= 500 or r.status_code == 429):
+                r.raise_for_status()
+                return r
+        await asyncio.sleep(0.8 * (attempt + 1))
+    raise AssertionError("unreachable")
 
 
 async def get_json(http: httpx.AsyncClient, url: str, **kw) -> Any:
@@ -62,24 +62,14 @@ class StateStore:
     def _load(self) -> None:
         try:
             raw = self.path.read_bytes()
-        except OSError:
-            return
-        try:
-            if self.key:
-                from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-                raw = AESGCM(self.key).decrypt(raw[:12], raw[12:], b"state")
-            self.data = json.loads(raw)
-        except Exception:
+            self.data = json.loads(decrypt(self.key, raw, b"state") if self.key else raw)
+        except Exception:  # missing, from another key, or damaged: start afresh
             self.data = {}
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         raw = json.dumps(self.data, default=str).encode()
-        if self.key:
-            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-            nonce = os.urandom(12)
-            raw = nonce + AESGCM(self.key).encrypt(nonce, raw, b"state")
-        self.path.write_bytes(raw)
+        self.path.write_bytes(encrypt(self.key, raw, b"state") if self.key else raw)
 
     def memo(self, module_id: str) -> dict[str, Any]:
         """A module's own small state, saved with the store."""

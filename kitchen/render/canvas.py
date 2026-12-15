@@ -51,19 +51,6 @@ class Box:
         dy = dx if dy is None else dy
         return Box(self.x + dx, self.y + dy, max(0, self.w - 2 * dx), max(0, self.h - 2 * dy))
 
-    def take_top(self, h: int, gap: int = 0) -> tuple["Box", "Box"]:
-        """Split off `h` px from the top; returns (top, rest)."""
-        h = min(h, self.h)
-        return Box(self.x, self.y, self.w, h), Box(self.x, self.y + h + gap, self.w, max(0, self.h - h - gap))
-
-    def take_left(self, w: int, gap: int = 0) -> tuple["Box", "Box"]:
-        w = min(w, self.w)
-        return Box(self.x, self.y, w, self.h), Box(self.x + w + gap, self.y, max(0, self.w - w - gap), self.h)
-
-    def take_right(self, w: int, gap: int = 0) -> tuple["Box", "Box"]:
-        w = min(w, self.w)
-        return Box(self.r - w, self.y, w, self.h), Box(self.x, self.y, max(0, self.w - w - gap), self.h)
-
     def tuple(self) -> tuple[int, int, int, int]:
         return (self.x, self.y, self.r - 1, self.b - 1)
 
@@ -96,11 +83,6 @@ class Canvas:
     def cap_height(self, st: str | Style) -> int:
         st = style(st)
         bb = st.pil.getbbox("H", anchor="ls")
-        return -bb[1]
-
-    def x_height(self, st: str | Style) -> int:
-        st = style(st)
-        bb = st.pil.getbbox("x", anchor="ls")
         return -bb[1]
 
     def fit(self, s: str, st: str | Style, max_width: int) -> str:
@@ -184,33 +166,12 @@ class Canvas:
     def hline(self, x1: int, x2: int, y: int, weight: int = 1, fill: int = BLACK) -> None:
         self.draw.rectangle((x1, y, x2 - 1, y + weight - 1), fill=fill)
 
-    def vline(self, x: int, y1: int, y2: int, weight: int = 1, fill: int = BLACK) -> None:
-        self.draw.rectangle((x, y1, x + weight - 1, y2 - 1), fill=fill)
-
-    def dotted_hline(self, x1: int, x2: int, y: int, step: int = 3, fill: int = BLACK) -> None:
-        for x in range(x1, x2, step):
-            self.draw.point((x, y), fill=fill)
-
-    def rect(self, box: Box, fill: int | None = BLACK, outline: int | None = None, width: int = 1) -> None:
-        self.draw.rectangle(box.tuple(), fill=fill, outline=outline, width=width)
-
     def rounded(self, box: Box, radius: int, fill: int | None = BLACK, outline: int | None = None,
                 width: int = 1) -> None:
         def paint(d: ImageDraw.ImageDraw, k: int) -> None:
             d.rounded_rectangle((0, 0, box.w * k - 1, box.h * k - 1), radius=radius * k, fill=ink(fill),
                                 outline=ink(outline), width=width * k)
         self.supersample(box, paint)
-
-    def pattern(self, box: Box, density: float) -> None:
-        """Fill with an ordered-dither 'grey' (0 = white, 1 = black)."""
-        bayer = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
-        thresh = density * 16
-        px = self.image.load()
-        for yy in range(box.y, box.b):
-            row = bayer[yy % 4]
-            for xx in range(box.x, box.r):
-                if row[xx % 4] < thresh:
-                    px[xx, yy] = BLACK
 
     def card(self, box: Box, *, fill: int = WHITE, outline: int | None = BLACK, radius: int = CARD_RADIUS,
              stroke: int = CARD_STROKE) -> None:
@@ -264,11 +225,6 @@ class Canvas:
         mask = alpha.point(lambda v: 255 if v >= 128 else 0)
         ink_img = lum.point(lambda v: 0 if v < 128 else 255)
         self.image.paste(ink_img, (box.x, box.y), mask)
-
-    def blit_dark(self, img: Image.Image, xy: tuple[int, int]) -> None:
-        x, y = xy
-        region = self.image.crop((x, y, x + img.width, y + img.height))
-        self.image.paste(ImageChops.darker(region, img.convert("L")), (x, y))
 
     def invert(self, box: Box) -> None:
         region = self.image.crop((box.x, box.y, box.r, box.b))
