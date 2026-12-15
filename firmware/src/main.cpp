@@ -322,9 +322,15 @@ static void syncClock() {
 }
 
 static void enterSetupPortal() {
-  systemScreen("Wi-Fi setup", String("On your phone, join the Wi-Fi network"), String("\"") + SETUP_AP_NAME + "\"",
-               "then pick your home network and enter its password.");
-  net::runSetupPortal(600);
+  // A new password each time, shown only on this screen: only someone standing at the
+  // display can join its setup network.
+  const char* chars = "abcdefghjkmnpqrstuvwxyz23456789";
+  char pass[11];
+  for (int i = 0; i < 10; i++) pass[i] = chars[esp_random() % 31];
+  pass[10] = 0;
+  systemScreen("Wi-Fi setup", String("On your phone, join \"") + SETUP_AP_NAME + "\"",
+               String("Password: ") + pass, "Then pick your home network and enter its password.");
+  net::runSetupPortal(600, pass);
   if (net::connect(20000)) {
     systemScreen("Connected", "Fetching your dashboard...");
     syncClock();

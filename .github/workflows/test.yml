@@ -29,7 +29,11 @@ jobs:
       - name: Device simulation matches preview
         env:
           KITCHEN_DEMO: "1"
-        run: .venv/bin/python tests/test_pipeline.py
+        run: |
+          .venv/bin/python tests/test_pipeline.py
+          .venv/bin/python tests/test_timed.py
+          .venv/bin/python tests/test_public.py
+          .venv/bin/python tests/test_firmware_seal.py
 
       # PlatformIO, its toolchain and libraries, reused until platformio.ini changes.
       - uses: actions/cache@v6

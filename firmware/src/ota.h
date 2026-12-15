@@ -1,6 +1,8 @@
 // Over-the-air updates. .github/workflows/firmware.yml builds the firmware on every
-// change, encrypts it with DISPLAY_KEY (tools/seal_firmware.py) and publishes it; the
-// display checks now and then, and installs only a newer build sealed with its own key.
+// change, signs it with FIRMWARE_SIGNING_KEY and encrypts it with DISPLAY_KEY
+// (tools/seal_firmware.py); the display checks hourly and installs only a newer build
+// with a valid signature (firmware_key.h holds the public half) and its own key.
+// This is the only way new firmware gets in, short of a USB cable.
 #pragma once
 #include <Arduino.h>
 

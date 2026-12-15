@@ -86,12 +86,18 @@ bool connect(uint32_t timeoutMs) {
   return false;
 }
 
-bool runSetupPortal(uint32_t timeoutSeconds) {
+bool runSetupPortal(uint32_t timeoutSeconds, const char* password) {
   WiFiManager wm;
   wm.setConfigPortalTimeout(timeoutSeconds);
   wm.setTitle("Kitchen Display");
   wm.setShowInfoUpdate(false);
-  bool ok = wm.startConfigPortal(SETUP_AP_NAME);
+  // WiFiManager serves a firmware upload page (/update) even with its button hidden.
+  // Firmware only comes signed, over the air (ota.cpp): refuse any upload before a byte is written.
+  wm.setPreOtaUpdateCallback([] {
+    Serial.println("[wifi] firmware upload through the setup page refused");
+    ESP.restart();
+  });
+  bool ok = wm.startConfigPortal(SETUP_AP_NAME, password);  // WPA2, password shown on the display
   Serial.printf("[wifi] portal finished: %s\n", ok ? "connected" : "timed out");
   return ok;
 }

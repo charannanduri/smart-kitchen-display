@@ -84,6 +84,7 @@ secrets** on GitHub (Settings → Secrets and variables → Actions):
 | Secret | What |
 |---|---|
 | `DISPLAY_KEY` | 64 hex chars. `tools/provision.py` creates one in `.env`. Copy it from there. |
+| `FIRMWARE_SIGNING_KEY` | Signs firmware updates. `tools/seal_firmware.py --new-key` creates it in `.env` (and the public half in the firmware). |
 | `HOME_LAT`, `HOME_LON` | Your home's coordinates (weather, and picking the nearest CTA stations) |
 | `ICLOUD_CALENDAR_URL` | Calendar app → right-click a calendar → **Share Calendar… → Public Calendar** → copy the `webcal://` link. Several: separate with commas. |
 | `CTA_TRAIN_KEY` | Your CTA Train Tracker API key |
@@ -116,16 +117,30 @@ pio device monitor                 # optional: watch the logs
 ```
 
 On first boot the display shows Wi-Fi instructions: on your phone, join the
-**Kitchen-Display-Setup** network and pick your home Wi-Fi.
+**Kitchen-Display-Setup** network with the password shown on the screen (a new one each
+time), and pick your home Wi-Fi.
 
 To test without GitHub: `python -m kitchen serve`, then
 `python tools/provision.py --local` and flash. The device then pulls from your computer.
 
 **After this, no more cables.** Every push that changes `firmware/` runs the Firmware
-workflow: it builds the firmware, encrypts it with `DISPLAY_KEY` and publishes it as the
-`firmware` release, which each build copies onto the site. The display checks at start-up and every hour, installs only a newer
-build sealed with its own key, and restarts. If the new firmware can't draw a frame, the
-next restart goes back to the old one.
+workflow: it builds the firmware, then on a separate, fresh machine signs it with
+`FIRMWARE_SIGNING_KEY`, encrypts it with `DISPLAY_KEY`, and publishes it as the `firmware`
+release, which each build copies onto the site. The display checks at start-up and every
+hour, installs only a newer build with a valid signature, and restarts. If the new firmware
+can't draw a frame, the next restart goes back to the old one.
+
+How it stays yours:
+- The display only connects out; it runs no server on your network. Its one exception is
+  the setup hotspot, which has a fresh password shown only on its screen, and which
+  refuses firmware uploads.
+- Firmware needs a signature from `FIRMWARE_SIGNING_KEY`. The display holds only the public
+  half (`firmware/include/firmware_key.h`), and only the signing job sees the private half,
+  so neither the display key (used by every page build) nor the display itself can be used
+  to make firmware it will accept. Old builds can't be replayed as new ones.
+- Pages and firmware are encrypted, so the public site gives nothing away.
+- Make the keys once: `python tools/provision.py` (display key) and
+  `python tools/seal_firmware.py --new-key` (signing key; then add both as secrets).
 
 ### 4. Live data (optional, free)
 

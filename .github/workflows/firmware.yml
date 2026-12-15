@@ -1,7 +1,7 @@
-# Builds the display's firmware on every firmware change and publishes it, encrypted
-# with DISPLAY_KEY, as the `firmware` release; render.yml copies it onto the site. The
-# display checks for a newer build there, verifies it, installs it and restarts: after
-# the first USB flash, no more cables.
+# Builds the display's firmware on every firmware change and publishes it, signed with
+# FIRMWARE_SIGNING_KEY and encrypted with DISPLAY_KEY, as the `firmware` release;
+# render.yml copies it onto the site. The display checks there hourly, and installs only a
+# newer build with a valid signature: after the first USB flash, no more cables.
 name: Firmware
 
 on:
@@ -10,54 +10,74 @@ on:
     paths: ["firmware/**", ".github/workflows/firmware.yml", "tools/seal_firmware.py"]
   workflow_dispatch:
 
-permissions:
-  contents: write   # to update the release
-  actions: write    # to publish it with the site now, rather than at the next build
-
 concurrency:
   group: firmware
   cancel-in-progress: true
 
 jobs:
+  # Compiles with the toolchain and libraries from PlatformIO. It never sees the signing key.
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.build.outputs.build }}
     steps:
       - uses: actions/checkout@v7
-
-      - id: venv
-        uses: actions/cache@v6
-        with:
-          path: .venv
-          key: venv-ubuntu-24.04-py3.12-${{ hashFiles('requirements.txt') }}
-      - if: steps.venv.outputs.cache-hit != 'true'
-        run: python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt
-
       - uses: actions/cache@v6
         with:
           path: |
             ~/.platformio
             ~/.cache/kitchen-display/pio/libdeps
           key: pio-${{ hashFiles('firmware/platformio.ini') }}
-
-      - name: Build
+      - id: build
         env:
           DISPLAY_KEY: ${{ secrets.DISPLAY_KEY }}
           FRAME_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/display.bin
         run: |
           if [ -z "$DISPLAY_KEY" ]; then echo "::error::Add the DISPLAY_KEY repository secret."; exit 1; fi
           [ -x ~/.platformio/penv/bin/pio ] || { python3 -m venv ~/.platformio/penv && ~/.platformio/penv/bin/pip install -q platformio; }
-          .venv/bin/python tools/provision.py
+          python3 tools/provision.py
           export FW_BUILD=$(date +%s)
           (cd firmware && ~/.platformio/penv/bin/pio run)
-          .venv/bin/python tools/seal_firmware.py ~/.cache/kitchen-display/pio/build/*/firmware.bin "$FW_BUILD" out
           rm firmware/include/secrets.h
+          mkdir out && cp ~/.cache/kitchen-display/pio/build/*/firmware.bin out/
+          echo "build=$FW_BUILD" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware
+          path: out/firmware.bin
+          retention-days: 1
 
+  # Signs on a fresh machine that gets only the compiled file (data, not code) and runs
+  # nothing but the sealing script and one pinned package.
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write   # to update the release
+      actions: write    # to publish it with the site now, rather than at the next build
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: firmware
+          path: in
+      - name: Sign and seal
+        env:
+          DISPLAY_KEY: ${{ secrets.DISPLAY_KEY }}
+          FIRMWARE_SIGNING_KEY: ${{ secrets.FIRMWARE_SIGNING_KEY }}
+        run: |
+          if [ -z "$FIRMWARE_SIGNING_KEY" ]; then echo "::error::Add the FIRMWARE_SIGNING_KEY secret (tools/seal_firmware.py --new-key)."; exit 1; fi
+          python3 -m venv /tmp/seal && /tmp/seal/bin/pip install -q cryptography==51.0.1
+          /tmp/seal/bin/python -I tools/seal_firmware.py in/firmware.bin "${{ needs.build.outputs.build }}" out
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view firmware >/dev/null 2>&1 || gh release create firmware --title "Display firmware" \
-            --notes "Encrypted with DISPLAY_KEY; the display updates itself from here." --latest=false
+            --notes "Signed and encrypted; the display installs only builds signed with its firmware key." --latest=false
           gh release upload firmware out/firmware.bin out/firmware.ver --clobber
           gh workflow run render.yml --ref main   # copies it to the site, where the display looks

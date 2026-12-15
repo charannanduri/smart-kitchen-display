@@ -18,7 +18,7 @@ struct Download {
 
 namespace net {
 bool connect(uint32_t timeoutMs);             // stored or compiled-in credentials
-bool runSetupPortal(uint32_t timeoutSeconds);  // blocking captive portal
+bool runSetupPortal(uint32_t timeoutSeconds, const char* password);  // blocking captive portal
 bool connected();
 bool hasSavedCredentials();                    // from the setup portal (or compiled in)
 void keepAlive();                              // reconnect if dropped
