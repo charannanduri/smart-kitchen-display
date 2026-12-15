@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy-again.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -89,7 +89,18 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
+      # GitHub sometimes can't list the upload for a second or two after it's made, and
+      # the deploy gives up at once ("No artifacts named github-pages"). Wait, then try
+      # once more; if that fails too, the run fails as before.
       - id: deploy
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - if: steps.deploy.outcome == 'failure'
+        run: |
+          echo "::warning::Publishing failed once; trying again in 15 s."
+          sleep 15
+      - id: deploy-again
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v5
 
   # Scheduled workflows in public repos stop after 60 days without commits.
