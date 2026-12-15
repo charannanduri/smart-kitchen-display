@@ -16,9 +16,11 @@ W, H, STRIDE = 800, 480, 100
 
 
 class Device:
-    def __init__(self, data: bytes, key: bytes | None):
+    def __init__(self, data: bytes, key: bytes | None, fresh: dict | None = None):
+        """`fresh`: values as the live API returns them, {"wx:temp": ["31°", 1], ...}."""
         self.m, self.blob = open_(data, key)
         self.fonts = self.m["fonts"]
+        self.fresh = fresh or {}
 
     def page_image(self, idx: int, now: datetime, sensors: dict | None = None) -> Image.Image:
         p = self.m["pages"][idx]
@@ -81,10 +83,27 @@ class Device:
         x, y, bw, bh = w["r"]
         inv = w.get("inv", 0) == 1
         if w["t"] == "text":
-            s = expand(w["tpl"], now, sensors)
+            from kitchen.live import capsule_insets
+            fresh = self.fresh.get(w["src"]["k"]) if "src" in w else None
+            tries = ([fresh] if fresh else []) + [(w.get("val", ""), w.get("st", 1))]
+            for k, (val, strong) in enumerate(tries):  # mirrors textLayout()
+                s = expand(w["tpl"], now, sensors, val)
+                fname = w["f"] if strong or "f2" not in w else w["f2"]
+                pill = w.get("pill", 0) if strong else 0
+                width = self._measure(self.fonts[fname], s) + 2 * pill
+                if width <= bw or k == len(tries) - 1:
+                    break
             self._fill(fb, x, y, bw, bh, inv)
-            f = self.fonts[w["f"]]
-            self._text(fb, f, self._align(w, self._measure(f, s)), w["bl"], s, not inv)
+            f = self.fonts[fname]
+            px = self._align(w, width)
+            if pill:
+                for j, inset in enumerate(capsule_insets(bh)):
+                    for xx in range(px + inset, px + width - inset):
+                        self._set(fb, xx, y + j, not inv)
+                self._text(fb, f, px + pill, w["bl"], s, inv)
+            else:
+                dy = 0 if fname == w["f"] else w.get("dy2", 0)
+                self._text(fb, f, px, w["bl"] + dy, s, not inv)
         elif w["t"] == "cd":
             ts = now.timestamp()
             mins = sorted(int((t - ts) // 60) for t in w["times"] if t - ts > -30)

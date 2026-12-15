@@ -1,0 +1,16 @@
+# Kitchen Display live API (Cloudflare Worker). See README "Live data".
+#   npx wrangler deploy
+#   npx wrangler secret put LIVE_TOKEN      (also the LIVE_TOKEN GitHub secret)
+#   npx wrangler secret put GITHUB_TOKEN    (fine-grained: this repo, Actions read and write)
+name = "kitchen-live"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[vars]
+GITHUB_REPO = "charannanduri/smart-kitchen-display"
+WORKFLOW = "render.yml"
+BRANCH = "main"
+
+[triggers]
+crons = ["*/5 * * * *"]   # start a GitHub build every 5 minutes

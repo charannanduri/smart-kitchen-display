@@ -151,7 +151,8 @@ Pages are trees of `rows` and `columns` (full reference at the top of
 - **Sizes:** `240` (px), `2fr` (a share of what's left), or `auto` (the module's own `measure()`).
 - **`grow: 1`:** leftover space goes to this child; otherwise the last child stretches, so edges line up.
 - **`priority`:** when space is short, `auto` tiles with lower priority shrink first, and if their
-  minimums still don't fit, they're left out, lowest priority first.
+  minimums still don't fit, they're left out, lowest priority first. Only tiles that have a
+  `priority` can be left out; give one to anything optional.
 - **`wrap_below: 560`** on a columns node stacks it as rows when it's narrower than that. The home
   page uses this to put the clock and the weather side by side once the right column disappears.
 - **`card: false`:** draw the slot directly on the page.
@@ -173,7 +174,19 @@ ctx.live.countdown(Box(...), baseline, [epoch1, epoch2], style="value", rest_sty
 
 # frames shown in turn (e.g. rotating headlines), one per `every` seconds
 ctx.live.cycle(box, [img1, img2, img3], every=60)
+
+# a value the live API (worker/) keeps current: {$} is the build's value until the
+# device has a fresher one. Leave room for it to change (the box is the limit; a value
+# that doesn't fit falls back to the build's).
+ctx.live.feed({"wx": {"lat": lat, "lon": lon, "unit": "F"}})   # ask the Worker for it
+ctx.live.text(Box(...), baseline, "subhead", "Feels like {$}", source="wx:feels", value="26°")
+# strong/not strong: a leading score in bold, a game in progress in a black capsule
+ctx.live.text(Box(...), baseline, "caption", "{$}", source=f"g:{game_id}:status", value="8:48 3rd",
+              alt_style="subhead", pill=8, align="right")
 ```
+
+A new kind of live value means adding it to the Worker (`worker/src/index.js`), which is
+just JavaScript: no firmware change, no reflash.
 
 Template tokens: `{h} {hh} {H} {HH} {mm} {ampm} {ap} {dddd} {ddd} {mmmm} {mmm} {d} {dd}
 {yyyy} {in_temp} {in_rh} {batt} {stale}`. The server rasterises exactly the glyphs these

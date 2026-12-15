@@ -47,6 +47,13 @@ class Device(_Strict):
     battery_wake_minutes: int = 30
 
 
+class Live(_Strict):
+    """The live API (worker/): scores, temperatures and trains, minute by minute."""
+    url: str = Field("", description="https://kitchen-live.<account>.workers.dev; empty: off")
+    token: str = ""
+    poll_seconds: int = Field(60, ge=30)
+
+
 class Page(_Strict):
     id: str
     title: str | None = None
@@ -57,6 +64,7 @@ class AppConfig(_Strict):
     display: Display = Display()
     location: Location
     device: Device = Device()
+    live: Live = Live()
     modules: dict[str, dict[str, Any]]
     pages: list[Page]
 

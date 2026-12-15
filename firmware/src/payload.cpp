@@ -112,6 +112,13 @@ bool Payload::load(uint8_t* data, size_t len, const uint8_t key[32], String& err
     s.ctaPollSeconds = atLeast(cta["poll"] | 60, 30);
     for (JsonVariant id : cta["mapids"].as<JsonArray>()) s.ctaMapIds.push_back(id.as<const char*>());
   }
+  JsonObject live = m["prov"]["live"];
+  if (!live.isNull()) {
+    s.liveUrl = (const char*)(live["url"] | "");
+    s.liveToken = (const char*)(live["token"] | "");
+    s.liveBody = (const char*)(live["body"] | "{}");
+    s.livePollSeconds = atLeast(live["poll"] | 60, 30);
+  }
 
   for (JsonPair fp : m["fonts"].as<JsonObject>()) {
     Font f;
@@ -156,6 +163,16 @@ bool Payload::load(uint8_t* data, size_t len, const uint8_t key[32], String& err
         w.font = font(wo["f"] | "");
         w.tpl = wo["tpl"] | "";
         if (!w.font) continue;
+        JsonObject src = wo["src"];
+        if (!src.isNull()) {  // a live value: {$} in the template
+          w.srcProvider = (const char*)(src["p"] | "");
+          w.srcKey = (const char*)(src["k"] | "");
+          w.value = wo["val"] | "";
+          w.strong = (int)(wo["st"] | 1) == 1;
+          if (wo["f2"].is<const char*>()) w.font2 = font(wo["f2"]);
+          w.pill = wo["pill"] | 0;
+          w.altDy = wo["dy2"] | 0;
+        }
       } else if (strcmp(t, "cd") == 0) {
         w.type = WidgetType::Countdown;
         w.font = font(wo["f"] | "");

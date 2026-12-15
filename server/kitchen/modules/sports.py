@@ -16,6 +16,13 @@ LEAGUES = {
 }
 
 
+def _num(s) -> int:
+    try:
+        return int(float(s or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _score(s):
     if isinstance(s, dict):
         return s.get("displayValue")
@@ -174,6 +181,19 @@ class Sports(Module):
         day = "" if st.date() == ctx.now.date() else st.strftime("%a ")
         return day + hm(st), False
 
+    # The widest game clock a league shows, so a live one has room as it changes.
+    CLOCK_SAMPLE = {"ncaam": "12:34 2nd Half", "ncaaw": "End of 4th", "mlb": "Bot 9th", "mls": "90'+4'",
+                    "epl": "90'+4'"}
+
+    @staticmethod
+    def _feed(g: dict, ctx) -> bool:
+        """Have the device keep this game's score and clock current (live API, worker/)."""
+        if g["state"] != "in" or not (g["home"].get("id") and g["away"].get("id")):
+            return False
+        ctx.live.feed({"games": [{"id": g["id"], "lg": LEAGUES[g["league"]][0], "h": g["home"]["id"],
+                                  "a": g["away"]["id"]}]})
+        return True
+
     def _teams(self, c: Canvas, box: Box, data, ctx) -> None:
         games = self._my_games(data, ctx)
         live = sum(g["state"] == "in" for g in games)
@@ -186,7 +206,15 @@ class Sports(Module):
 
     def _game_row(self, c: Canvas, box: Box, bl: int, g: dict, ctx) -> None:
         text, live = self._status(g, ctx)
-        if live:
+        feed = live and self._feed(g, ctx)
+        if feed:  # the device draws the clock: a black capsule while live, "Final" when it's over
+            sample = self.CLOCK_SAMPLE.get(g["league"], "End of 4th")
+            cap = c.cap_height("caption")
+            sw = max(c.measure(t, "caption") for t in (text, sample)) + 16 + 4
+            ctx.live.text(Box(box.r - sw, bl - 1 - cap - 4, sw, cap + 9), bl - 1, "caption", "{$}",
+                          source=f"g:{g['id']}:status", value=text, alt_style="subhead", pill=8, alt_dy=1,
+                          align="right")
+        elif live:
             sb = c.badge(box.r, bl - 1, text, "caption", anchor="r", pad_x=8)
             sw = sb.w
         else:
@@ -208,20 +236,33 @@ class Sports(Module):
                     return False
             return False
 
+        def score_w(t) -> int:
+            if feed:  # room for the score as it grows until the next build (digits are tabular)
+                return c.measure("8" * len(str(_num(t.get("score")) + 40)), "value_sm") + 2
+            return c.measure(str(t.get("score") or "0"), "value_sm")
+
         def width(key: str) -> int:
             w = c.measure(" @ ", "footnote") + 8
             for t in (a, h):
                 w += c.measure(t.get(key) or t.get("abbr", ""), "callout_strong")
                 if scored:
-                    w += 7 + c.measure(str(t.get("score") or "0"), "value_sm")
+                    w += 7 + score_w(t)
             return w
 
         key = "name" if width("name") <= avail else "abbr"
         x = x0
-        for i, (t, other) in enumerate(((a, h), (h, a))):
-            strong = lead(t, other) or not scored
+        for i, (side, t, other) in enumerate((("away", a, h), ("home", h, a))):
+            # live: the lead can change between builds, so only the device's scores show it
+            strong = (lead(t, other) or not scored) and not feed
             x += c.text(x, bl, t.get(key) or t.get("abbr", ""), "callout_strong" if strong else "callout")
-            if scored:
+            if feed:
+                sw_ = score_w(t)
+                cap = c.cap_height("value_sm")
+                ctx.live.text(Box(x + 7, bl - cap - 3, sw_, cap + 6), bl, "value_sm", "{$}",
+                              source=f"g:{g['id']}:{side}", value=str(t.get("score") or "0"),
+                              strong=lead(t, other), alt_style="num", chars="0123456789")
+                x += 7 + sw_
+            elif scored:
                 x += 7 + c.text(x + 7, bl, str(t.get("score") or "0"), "value_sm" if strong else "num")
             if i == 0:
                 x += 4 + c.text(x + 4, bl, "@", "footnote") + 4
@@ -246,19 +287,33 @@ class Sports(Module):
                 bl = y + 13
                 a, h = g["away"], g["home"]
                 text, is_live = self._status(g, ctx)
+                feed = is_live and self._feed(g, ctx)
                 if g["state"] == "pre":
                     c.text(inner.x, bl, f"{a['abbr']} @ {h['abbr']}", "subhead")
                 else:
-                    for i, t in enumerate((a, h)):
+                    for i, (side, t) in enumerate((("away", a), ("home", h))):
                         win = bool(t.get("winner")) if g["state"] == "post" else False
                         cx = inner.x + i * 70
-                        c.text(cx, bl, t["abbr"], "subhead_strong" if win else "subhead")
-                        c.text(cx + 58, bl, str(t.get("score") or "0"), "num_strong" if win else "num", anchor="rs")
+                        aw = c.text(cx, bl, t["abbr"], "subhead_strong" if win else "subhead")
+                        if feed:
+                            bx = max(cx + aw + 3, cx + 58 - c.measure("888", "num") - 1)
+                            cap = c.cap_height("num")
+                            ctx.live.text(Box(bx, bl - cap - 2, cx + 58 - bx, cap + 4), bl, "num", "{$}",
+                                          source=f"g:{g['id']}:{side}", value=str(t.get("score") or "0"),
+                                          align="right", chars="0123456789")
+                        else:
+                            c.text(cx + 58, bl, str(t.get("score") or "0"), "num_strong" if win else "num",
+                                   anchor="rs")
                 room = max(0, inner.r - inner.x - 136)
                 st = "footnote_strong" if is_live else "footnote"
                 if c.measure(text, st) > room and " " in text:
                     text = text.split()[-1]  # "13:34 3rd" -> "3rd"
-                c.text(inner.r, bl, text, st, anchor="rs", max_width=room)
+                if feed:
+                    cap = c.cap_height(st)
+                    ctx.live.text(Box(inner.r - room, bl - cap - 3, room, cap + 7), bl, st, "{$}",
+                                  source=f"g:{g['id']}:status", value=text, alt_style="footnote", align="right")
+                else:
+                    c.text(inner.r, bl, text, st, anchor="rs", max_width=room)
                 y += row_h
             if len(shown) < len(games):
                 c.text(inner.x, y + 13, f"{len(games) - len(shown)} more", "footnote")

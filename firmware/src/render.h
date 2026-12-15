@@ -17,6 +17,8 @@ struct LiveContext {
   uint32_t generated = 0;
   // returns fresh live times for a widget source, or nullptr to use the payload's own
   std::function<const std::vector<uint32_t>*(const String& provider, const String& key)> lookup;
+  // returns a fresh value from the live API, or nullptr to use the payload's own
+  std::function<const LiveValue*(const String& key)> value;
 };
 
 class Framebuffer {
@@ -34,7 +36,7 @@ class Framebuffer {
   uint8_t* buf_ = nullptr;  // 1 = black, MSB first, 100 bytes per row
 };
 
-String expandTemplate(const char* tpl, const LiveContext& ctx);
+String expandTemplate(const char* tpl, const LiveContext& ctx, const char* value = "");
 
 // Draws the widget if its content changed (or `force`). Returns true if pixels changed.
 bool renderWidget(Framebuffer& fb, const Payload& p, Widget& w, const LiveContext& ctx, bool force);

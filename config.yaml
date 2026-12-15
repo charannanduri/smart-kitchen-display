@@ -26,6 +26,10 @@ device:
   page_timeout_minutes: 10   # after a button press, return to the first page
   power: plugged             # plugged | battery (battery: deep sleep, no live clock)
 
+live:                        # scores, game clocks, temperatures and trains, every minute (see worker/)
+  url: ${LIVE_URL:-}
+  token: ${LIVE_TOKEN:-}
+
 modules:
   clock:
     max_size: 172                    # px; the time grows to fill its space up to this
@@ -113,9 +117,10 @@ pages:
                     - {module: weather, variant: now}
                   wrap_below: 560              # side by side once the right column is gone
                   height: auto
-                - {module: weather, variant: week}
+                - {module: weather, variant: week, priority: -1}   # first to go when it's busy
             - width: 372
               # When it's busy, tiles shrink and then drop out by priority (lowest first).
+              # Only tiles with a priority can drop out.
               rows:
                 - {module: ride, height: auto, priority: 4}
                 - {module: calendar, days: 2, height: auto, grow: 1, priority: 1}

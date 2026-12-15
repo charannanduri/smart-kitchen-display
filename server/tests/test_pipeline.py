@@ -54,6 +54,29 @@ def test_device_matches_preview():
         assert diff is None, f"page {page.id}: device render differs from preview in {diff}"
 
 
+def test_live_values():
+    """With a live API, the device asks it for the temperature, and a fresh value
+    replaces the build's inside that widget's box and nowhere else."""
+    import json
+    from kitchen.live import LiveText
+    os.environ.update(LIVE_URL="https://live.example", LIVE_TOKEN="t")
+    try:
+        app, result, now = build()
+    finally:
+        os.environ.pop("LIVE_URL"), os.environ.pop("LIVE_TOKEN")
+    key = secrets.token_bytes(32)
+    manifest, blob = manifest_and_blob(app, result)
+    live = manifest["prov"]["live"]
+    assert live["url"] == "https://live.example/live" and "wx" in json.loads(live["body"])
+    i, page = next((i, p) for i, p in enumerate(result.pages) if p.id == "home")
+    w = next(w for w in page.widgets if isinstance(w, LiveText) and w.source == "wx:temp")
+    dev = Device(seal(manifest, blob, key), key, fresh={"wx:temp": ["-4°", 1]})
+    diff = ImageChops.difference(dev.page_image(i, now, SENSORS).convert("L"), page.preview.convert("L")).getbbox()
+    assert diff, "the fresh temperature wasn't drawn"
+    b = w.box
+    assert b.x <= diff[0] and b.y <= diff[1] and diff[2] <= b.x + b.w and diff[3] <= b.y + b.h, (diff, b)
+
+
 def test_wrong_key_rejected():
     app, result, now = build()
     manifest, blob = manifest_and_blob(app, result)
@@ -67,5 +90,7 @@ def test_wrong_key_rejected():
 
 if __name__ == "__main__":
     test_device_matches_preview()
+    test_live_values()
     test_wrong_key_rejected()
-    print("ok: device simulation matches the preview pixel-for-pixel; wrong keys are rejected")
+    print("ok: device simulation matches the preview pixel-for-pixel; live values stay in their boxes; "
+          "wrong keys are rejected")

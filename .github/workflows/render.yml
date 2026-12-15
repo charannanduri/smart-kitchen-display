@@ -7,7 +7,7 @@ name: Render dashboard
 
 on:
   schedule:
-    - cron: "*/5 * * * *"    # GitHub runs this "about" every 5 min (often 10–15 at busy times)
+    - cron: "*/5 * * * *"    # best effort, sometimes not at all: the Worker (worker/) starts builds too
     - cron: "17 9 * * *"     # daily: also keeps the schedule from being auto-disabled
   workflow_dispatch:
   push:
@@ -63,6 +63,8 @@ jobs:
           STRAVA_REFRESH_TOKEN: ${{ secrets.STRAVA_REFRESH_TOKEN }}
           MUSE_FEED_URL: ${{ secrets.MUSE_FEED_URL }}
           MUSE_FEED_TOKEN: ${{ secrets.MUSE_FEED_TOKEN }}
+          LIVE_URL: ${{ secrets.LIVE_URL }}
+          LIVE_TOKEN: ${{ secrets.LIVE_TOKEN }}
         run: |
           if [ -z "$DISPLAY_KEY" ]; then
             echo "::error::Add the DISPLAY_KEY repository secret (see README)."; exit 1

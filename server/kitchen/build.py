@@ -249,9 +249,22 @@ def manifest_and_blob(app: AppConfig, result: BuildResult) -> tuple[dict, bytes]
         "wake": d.battery_wake_minutes,
         "fonts": fonts,
         "pages": pages,
-        "prov": result.live.providers,
+        "prov": _providers(app, result.live.providers),
     }
     return manifest, bytes(blob)
+
+
+def _providers(app: AppConfig, providers: dict) -> dict:
+    """Device-side data sources. With a live API configured, the device asks it for
+    everything in one request (trains included) instead of polling CTA itself."""
+    prov = {k: v for k, v in providers.items() if k != "live"}
+    want = dict(providers.get("live") or {})
+    if app.live.url and (want or "cta" in prov):
+        if "cta" in prov:
+            want["cta"] = {"key": prov["cta"].get("key", ""), "mapids": prov["cta"].get("mapids", [])}
+        prov["live"] = {"url": app.live.url.rstrip("/") + "/live", "token": app.live.token,
+                        "poll": app.live.poll_seconds, "body": json.dumps(want, separators=(",", ":"))}
+    return prov
 
 
 def write_outputs(app: AppConfig, result: BuildResult, out: Path, key: bytes | None, *,

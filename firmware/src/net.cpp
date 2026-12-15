@@ -108,7 +108,8 @@ void syncTime(const char* posixTz) {
 
 bool timeValid() { return time(nullptr) > 1700000000; }
 
-FetchResult get(const String& url, const String& etag, Download& out, size_t maxBytes) {
+static FetchResult request(const char* method, const String& url, const String& etag, const String& token,
+                           const String& body, Download& out, size_t maxBytes) {
   out = Download();
   if (!connected()) { out.error = "offline"; return FetchResult::Error; }
   HTTPClient http;
@@ -130,7 +131,14 @@ FetchResult get(const String& url, const String& etag, Download& out, size_t max
   const char* keys[] = {"ETag"};
   http.collectHeaders(keys, 1);
   if (etag.length()) http.addHeader("If-None-Match", etag);
-  int code = http.GET();
+  if (token.length()) http.addHeader("Authorization", "Bearer " + token);
+  int code;
+  if (strcmp(method, "POST") == 0) {
+    http.addHeader("Content-Type", "application/json");
+    code = http.POST(body);
+  } else {
+    code = http.GET();
+  }
   out.status = code;
   if (code == HTTP_CODE_NOT_MODIFIED) { http.end(); return FetchResult::NotModified; }
   if (code != HTTP_CODE_OK) {
@@ -149,6 +157,14 @@ FetchResult get(const String& url, const String& etag, Download& out, size_t max
   out.len = sink.length();
   out.data = sink.release();
   return FetchResult::Ok;
+}
+
+FetchResult get(const String& url, const String& etag, Download& out, size_t maxBytes) {
+  return request("GET", url, etag, "", "", out, maxBytes);
+}
+
+FetchResult postJson(const String& url, const String& token, const String& body, Download& out, size_t maxBytes) {
+  return request("POST", url, "", token, body, out, maxBytes);
 }
 
 }  // namespace net
@@ -204,6 +220,18 @@ bool poll(const String& apiKey, const std::vector<String>& mapIds) {
   return true;
 }
 
+void store(JsonObjectConst etas) {
+  std::map<String, std::vector<uint32_t>> next;
+  for (JsonPairConst kv : etas) {
+    for (JsonVariantConst t : kv.value().as<JsonArrayConst>()) {
+      uint32_t e = parseLocal(t | "");
+      if (e) next[kv.key().c_str()].push_back(e);
+    }
+  }
+  arrivals.swap(next);
+  lastOkEpoch = time(nullptr);
+}
+
 const std::vector<uint32_t>* lookup(const String& key, time_t now) {
   if (!lastOkEpoch || now - (time_t)lastOkEpoch > 600) return nullptr;  // too old: use the server's copy
   auto it = arrivals.find(key);
@@ -215,3 +243,43 @@ const std::vector<uint32_t>* lookup(const String& key, time_t now) {
 }
 
 }  // namespace cta
+
+// ------------------------------------------------------------------- live API
+namespace live {
+
+static std::map<String, LiveValue> values;
+static uint32_t lastOkEpoch = 0;
+
+bool poll(const String& url, const String& token, const String& body) {
+  if (url.isEmpty()) return false;
+  Download d;
+  if (net::postJson(url, token, body, d) != FetchResult::Ok) {
+    Serial.printf("[live] %s\n", d.error.c_str());
+    return false;
+  }
+  JsonDocument doc;
+  DeserializationError e = deserializeJson(doc, (const char*)d.data, d.len);
+  heap_caps_free(d.data);
+  if (e) { Serial.printf("[live] parse: %s\n", e.c_str()); return false; }
+  std::map<String, LiveValue> next;
+  for (JsonPair kv : doc["v"].as<JsonObject>()) {
+    JsonArray a = kv.value();
+    LiveValue v;
+    v.text = (const char*)(a[0] | "");
+    v.strong = (int)(a[1] | 1) == 1;
+    next[kv.key().c_str()] = v;
+  }
+  values.swap(next);
+  lastOkEpoch = time(nullptr);
+  if (doc["cta"].is<JsonObject>()) cta::store(doc["cta"].as<JsonObjectConst>());
+  Serial.printf("[live] %u values%s\n", (unsigned)values.size(), doc["cta"].is<JsonObject>() ? " + trains" : "");
+  return true;
+}
+
+const LiveValue* lookup(const String& key, time_t now) {
+  if (!lastOkEpoch || now - (time_t)lastOkEpoch > 600) return nullptr;  // too old: the build's values
+  auto it = values.find(key);
+  return it == values.end() ? nullptr : &it->second;  // not in the reply: the build's value
+}
+
+}  // namespace live

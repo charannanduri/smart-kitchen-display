@@ -329,13 +329,20 @@ class Weather(Module):
         tx = box.x + icon_sz + 12
         digit_h = -style("temp_hero").pil.getbbox("0", anchor="ls")[1]
         tb = box.y + 4 + digit_h
-        tw = c.text(tx, tb, _t(cur["temperature_2m"]), "temp_hero")
+        tw = self._live_temp(c, ctx, tx, tb, "temp_hero", "wx:temp", cur["temperature_2m"])
         sx = tx + tw + 16
         sw = box.r - sx
         c.text(sx, box.y + 19, WMO.get(code, ""), "headline", max_width=sw)
         c.text(sx, box.y + 39, f"H:{_t(daily['temperature_2m_max'][0])}  L:{_t(daily['temperature_2m_min'][0])}",
                "subhead", max_width=sw)
-        c.text(sx, box.y + 58, f"Feels like {_t(cur['apparent_temperature'])}", "subhead", max_width=sw)
+        feels = cur.get("apparent_temperature")
+        if feels is None:
+            c.text(sx, box.y + 58, f"Feels like {_t(feels)}", "subhead", max_width=sw)
+        else:
+            self._wx_feed(ctx)
+            cap = c.cap_height("subhead")
+            ctx.live.text(Box(sx, box.y + 58 - cap - 3, max(0, sw), cap + 7), box.y + 58, "subhead",
+                          "Feels like {$}", source="wx:feels", value=_t(feels), chars="0123456789-°–")
         pr = self.precip(d, ctx.now)
         if c.measure(pr, "subhead") > sw:
             pr = self.precip(d, ctx.now, short=True)
@@ -361,6 +368,25 @@ class Weather(Module):
             chip(c, x, y, ch["text"], ch.get("icon"), invert=ch.get("invert", False),
                  live=ctx.live if ch.get("live") else None, sample=ch.get("sample"))
             x += w + 8
+
+    @staticmethod
+    def _wx_feed(ctx) -> None:
+        loc = ctx.app.location
+        ctx.live.feed({"wx": {"lat": loc.latitude, "lon": loc.longitude,
+                              "unit": "F" if ctx.app.display.units == "imperial" else "C"}})
+
+    def _live_temp(self, c: Canvas, ctx, x: int, bl: int, st: str, key: str, value, slack: int = 15) -> int:
+        """A temperature the device keeps current (live API, worker/). Returns the width set
+        aside for it: enough for any value within `slack` degrees of the build's."""
+        if value is None:
+            return c.text(x, bl, _t(value), st)
+        self._wx_feed(ctx)
+        n = round(value)
+        w = max(c.measure(f"{v}°", st) for v in range(n - slack, n + slack + 1)) + 2
+        top = c.cap_height(st)
+        ctx.live.text(Box(x, bl - top - 3, w, top + 7), bl, st, "{$}", source=key, value=_t(value),
+                      chars="0123456789-°–")
+        return w
 
     def _week(self, c: Canvas, box: Box, d, ctx) -> None:
         daily = d["daily"]
@@ -616,7 +642,10 @@ class Weather(Module):
             x += 18
         c.text(x, box.y + 11, title.upper(), "caption")
         vb = box.y + 22 + c.cap_height("temp_lg")
-        vw = c.text(box.x, vb, value, "temp_lg")
+        if kind == "feels_like" and cur.get("apparent_temperature") is not None:
+            vw = self._live_temp(c, ctx, box.x, vb, "temp_lg", "wx:feels", cur["apparent_temperature"])
+        else:
+            vw = c.text(box.x, vb, value, "temp_lg")
         if unit:
             c.text(box.x + vw + 5, vb, unit, "callout_strong")
         y = vb

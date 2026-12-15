@@ -17,22 +17,28 @@ least important tiles step aside. On a quiet evening the page is just a big cloc
 weather and the week ahead.
 
 ```
-┌──────────── GitHub Actions (every ~5 min) ───────────┐        ┌──── reTerminal E1001 ────┐
+┌──────────── GitHub Actions (every 5 min) ────────────┐        ┌──── reTerminal E1001 ────┐
 │ fetch: Open-Meteo · NWS · iCloud · CTA · ESPN · RSS  │        │ downloads display.bin     │
 │ render: Python + Pillow, crisp 1-bit typography      │──────▶ │ (GitHub Pages, encrypted) │
 │ pack: pages + glyph atlases + live widgets           │  HTTPS │ draws every page itself   │
-│ encrypt: AES-256-GCM with your DISPLAY_KEY           │        │ live: clock, date, CTA,   │
-└──────────────────────────────────────────────────────┘        │ indoor temp, ticker       │
-                                                                └──────────────────────────┘
+│ encrypt: AES-256-GCM with your DISPLAY_KEY           │        │ live: clock, date, scores,│
+└──────────────────────────────────────────────────────┘        │ temps, trains, indoor °   │
+              ▲ starts a build every 5 min                      └────────────▲─────────────┘
+┌─────────────┴──── Cloudflare Worker (worker/) ───────┐   every minute     │
+│ live API: scores, game clocks, temperature, trains   │────────────────────┘
+└──────────────────────────────────────────────────────┘
 ```
 
-**Why the split?** GitHub only rebuilds every 5–15 minutes, which is fine for weather and
-news but not for a clock or "train in 3 min". So the server leaves those spots blank and
-tells the device what to draw there; the device redraws them every minute with a
-flicker-free partial refresh (it polls CTA Train Tracker itself). It draws them with
-glyphs the server pre-rasterised from the same fonts, so they match the rest of the page
-pixel for pixel. The panel does a full (flashing) refresh only once an hour, to clear
-ghosting, and sleeps overnight (quiet hours).
+**Why the split?** Drawing a page takes Python, the fonts and a second or two of
+computing, so GitHub Actions does it every 5 minutes. That's fine for the calendar and
+news, but not for a clock, a game clock or "train in 3 min". So the server leaves those
+spots blank and tells the device what to draw there; the device redraws them every minute
+with a flicker-free partial refresh. Numbers that change by the minute come from a small,
+free [Cloudflare Worker](worker/) in one request; the Worker also starts the GitHub
+build every 5 minutes, because GitHub's own schedule is best effort. The device draws
+them with glyphs the server pre-rasterised from the same fonts, so they match the rest
+of the page pixel for pixel. The panel does a full (flashing) refresh only once an hour,
+to clear ghosting, and sleeps overnight (quiet hours).
 
 **Privacy.** A free GitHub Pages site is public, so the published `display.bin` is
 encrypted and authenticated with a key only your display has. Your location, calendar
@@ -70,6 +76,7 @@ secrets** on GitHub (Settings → Secrets and variables → Actions):
 | `CTA_WALK_MINUTES` | Optional: hide trains sooner than your walk to the station |
 | `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`, `STRAVA_REFRESH_TOKEN` | Optional, for the Strava tile. Create an app at [strava.com/settings/api](https://www.strava.com/settings/api) with callback domain `localhost`, then run `python tools/strava_auth.py --github`, which fills in all three. |
 | `MUSE_FEED_URL`, `MUSE_FEED_TOKEN` | Optional, for the Muse tile: where Muse keeps its status file, and a read-only token. See [docs/MUSE.md](docs/MUSE.md). |
+| `LIVE_URL`, `LIVE_TOKEN` | Optional, for minute-by-minute scores and temperatures: your Worker's address, and a random password it shares with the display. See *4. Live data* below. |
 
 The **Ride** tile needs no secrets: it uses calendar events that have a map pin (pick the
 place from the suggestions when you add the event's location in Apple Calendar).
@@ -99,6 +106,26 @@ On first boot the display shows Wi-Fi instructions: on your phone, join the
 To test without GitHub: `cd server && python -m kitchen serve`, then
 `python tools/provision.py --local` and flash. The device then pulls from your computer.
 
+### 4. Live data (optional, free)
+
+A small [Cloudflare Worker](worker/src/index.js) keeps game scores, game clocks, the
+temperature and train times current every minute, and starts the GitHub build every
+5 minutes. Without it, those update with each build, and builds run only when GitHub's
+schedule gets to them. Cloudflare's free plan is plenty: the display makes about 1,440
+requests a day.
+
+1. Create a free account at [cloudflare.com](https://dash.cloudflare.com/sign-up).
+2. In `worker/`: `npm install`, then `npx wrangler login` and `npx wrangler deploy`. It
+   prints the Worker's address, `https://kitchen-live.<account>.workers.dev`.
+3. Make a random password (`python -c "import secrets; print(secrets.token_hex(24))"`) and
+   save it as `npx wrangler secret put LIVE_TOKEN` and as the `LIVE_TOKEN` repository
+   secret. Save the address as the `LIVE_URL` repository secret.
+4. For the 5-minute builds: GitHub → Settings → Developer settings → Fine-grained tokens →
+   *Generate new token*, only this repository, permission **Actions: Read and write**. Save
+   it with `npx wrangler secret put GITHUB_TOKEN`. Edit `GITHUB_REPO` in `worker/wrangler.toml`.
+
+The display needs no changes: the next build tells it where the Worker is.
+
 ## Customising
 
 Everything is in [`config.yaml`](config.yaml): teams, news feeds, stations, quiet hours,
@@ -122,13 +149,14 @@ plugins/                    your own modules, auto-loaded
 firmware/                   PlatformIO project for the reTerminal E1001
 tools/provision.py          writes the device's secrets.h
 tools/backup_flash.sh       backs up the device's original firmware
-.github/workflows/render.yml  build + publish every ~5 minutes
+worker/                     Cloudflare Worker: live scores, temps, trains; starts builds
+.github/workflows/render.yml  build + publish
 ```
 
 ## Troubleshooting
 
 - **Bottom-right says "Last update 3:12p"**: the device hasn't received a new build for
-  90+ minutes. Check the Actions tab, and that the schedule hasn't been disabled.
+  90+ minutes. Check the Actions tab, and the Worker's logs (`npx wrangler tail` in `worker/`).
 - **"Can't read the dashboard"**: the device's key doesn't match the `DISPLAY_KEY` secret.
   Re-run `tools/provision.py` and flash again.
 - **A tile says "Add your … secret"**: that module is missing configuration.

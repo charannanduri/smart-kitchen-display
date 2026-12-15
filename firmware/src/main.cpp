@@ -44,7 +44,7 @@ static String etag;
 RTC_DATA_ATTR static int rtcPage = 0;  // survives deep sleep (battery mode)
 
 static int page = 0;
-static uint32_t lastCheckMs = 0, lastCtaMs = 0, pageChangedMs = 0, lastClimateMs = 0, lastBatteryMs = 0;
+static uint32_t lastCheckMs = 0, lastCtaMs = 0, lastLiveMs = 0, pageChangedMs = 0, lastClimateMs = 0, lastBatteryMs = 0;
 static time_t lastFullRefresh = 0;
 static int lastMinute = -1;
 static bool wasQuiet = false;
@@ -144,6 +144,14 @@ static bool pageUses(const char* provider) {
   return false;
 }
 
+static bool hasLiveApi() { return payload && payload->settings.liveUrl.length(); }
+
+// One request to the live API: scores, game clocks, temperatures and trains.
+static bool pollLive() {
+  lastLiveMs = millis();
+  return live::poll(payload->settings.liveUrl, payload->settings.liveToken, payload->settings.liveBody);
+}
+
 static void updateContext() {
   ctx.now = time(nullptr);
   if (payload) {
@@ -154,6 +162,7 @@ static void updateContext() {
     if (provider == "cta") return cta::lookup(key, time(nullptr));
     return nullptr;
   };
+  ctx.value = [](const String& key) -> const LiveValue* { return live::lookup(key, time(nullptr)); };
 }
 
 static void readSensors(bool force) {
@@ -340,7 +349,8 @@ static void onButton(board::Button b) {
   else if (b == board::GREEN) {
     page = 0;
     lastCtaMs = 0;
-    if (payload->settings.ctaKey.length()) cta::poll(payload->settings.ctaKey, payload->settings.ctaMapIds);
+    if (hasLiveApi()) pollLive();
+    else if (payload->settings.ctaKey.length()) cta::poll(payload->settings.ctaKey, payload->settings.ctaMapIds);
     if (!checkForUpdate(true)) showPage(true);
   }
 }
@@ -436,7 +446,13 @@ void loop() {
     checkForUpdate(false);
   }
 
-  if (!quiet && payload && payload->settings.ctaKey.length() && pageUses("cta") &&
+  if (!quiet && hasLiveApi() && (pageUses("live") || pageUses("cta")) &&
+      (millis() - lastLiveMs > payload->settings.livePollSeconds * 1000UL || !lastLiveMs)) {
+    if (pollLive()) liveDirty = true;
+  }
+
+  // Without a live API the device asks CTA itself.
+  if (!quiet && payload && !hasLiveApi() && payload->settings.ctaKey.length() && pageUses("cta") &&
       (millis() - lastCtaMs > payload->settings.ctaPollSeconds * 1000UL || !lastCtaMs)) {
     lastCtaMs = millis();
     if (cta::poll(payload->settings.ctaKey, payload->settings.ctaMapIds)) liveDirty = true;

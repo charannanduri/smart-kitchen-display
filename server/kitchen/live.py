@@ -7,6 +7,10 @@ refresh, no flashing) as time passes or fresh data arrives.
 Widget types (keep in sync with firmware/src/live.cpp):
 
   text      A template like "{h}:{mm}" or "{dddd}, {mmmm} {d}" re-evaluated every minute.
+            With a source, {$} is a value from the live API (worker/): a score, a game
+            clock, a temperature. Until the device has a fresh one it shows the build's.
+            Values are "strong" or not: a strong value can use a bolder font or sit in a
+            black capsule (a game in progress); the other one, an alternate font.
   countdown Minutes until a list of times, e.g. "4  11  19 min"; optionally refreshed
             on-device from a live provider (CTA Train Tracker).
   cycle     A set of pre-rendered frames shown in turn (e.g. rotating headlines).
@@ -17,10 +21,12 @@ Template tokens:
   {in_temp} {in_rh} {batt}                  device sensors (shows "–" if unavailable)
   {stale}                                   "" normally; "Last update 3:12p" if the device
                                             hasn't received a new build for 90 minutes
+  {$}                                       the widget's live value
 """
 from __future__ import annotations
 
 import calendar
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -43,9 +49,13 @@ TOKEN_CHARS = {
     "batt": "0123456789–%", "stale": "Last update 0123456789:ap",
 }
 _TOKEN = re.compile(r"\{(\w+)\}")
+VALUE = "{$}"
+# what a value from the live API can contain (ESPN game clocks: "End of 3rd", "Final OT", "45'+2'")
+VALUE_CHARS = "".join(chr(c) for c in range(32, 127)) + "°–"
 
 
 def template_chars(tpl: str) -> str:
+    tpl = tpl.replace(VALUE, "")
     chars = set(_TOKEN.sub("", tpl))
     for tok in _TOKEN.findall(tpl):
         if tok not in TOKEN_CHARS:
@@ -54,9 +64,12 @@ def template_chars(tpl: str) -> str:
     return "".join(chars)
 
 
-def expand(tpl: str, now: datetime, sensors: dict[str, str] | None = None) -> str:
+def expand(tpl: str, now: datetime, sensors: dict[str, str] | None = None, value: str = "") -> str:
     """Python twin of firmware expandTemplate()."""
     sensors = sensors or {}
+    head, sep, tail = tpl.partition(VALUE)
+    if sep:  # one {$} at most; the value itself is never expanded
+        return expand(head, now, sensors) + value + expand(tail, now, sensors)
     h12 = now.hour % 12 or 12
     vals = {
         "h": str(h12), "hh": f"{h12:02d}", "H": str(now.hour), "HH": f"{now.hour:02d}", "mm": f"{now.minute:02d}",
@@ -77,10 +90,25 @@ class LiveText:
     template: str
     align: str = "left"
     invert: bool = False
+    source: str | None = None       # key in the live API's reply, e.g. "g:401910101:home"
+    value: str = ""                 # {$} until the device has a fresh value: what the build saw
+    strong: bool = True             # whether the build's value is strong
+    font_alt: str | None = None     # font for values that aren't strong (default: font)
+    pill: int = 0                   # > 0: strong values sit in a black capsule, this much side padding
+    alt_dy: int = 0                 # baseline shift for values that aren't strong
 
     def manifest(self) -> dict:
-        return {"t": "text", "r": _r(self.box), "bl": self.baseline, "f": self.font, "tpl": self.template,
-                "al": self.align[0], "inv": int(self.invert)}
+        m = {"t": "text", "r": _r(self.box), "bl": self.baseline, "f": self.font, "tpl": self.template,
+             "al": self.align[0], "inv": int(self.invert)}
+        if self.source is not None:
+            m.update(src={"p": "live", "k": self.source}, val=self.value, st=int(self.strong))
+            if self.font_alt:
+                m["f2"] = self.font_alt
+            if self.pill:
+                m["pill"] = self.pill
+            if self.alt_dy:
+                m["dy2"] = self.alt_dy
+        return m
 
 
 @dataclass
@@ -147,12 +175,25 @@ class LiveLayer:
         return name
 
     def text(self, box: Box, baseline: int, style: str | Style, template: str, *, font: str | None = None,
-             align: str = "left", invert: bool = False) -> LiveText:
+             align: str = "left", invert: bool = False, source: str | None = None, value: str = "",
+             strong: bool = True, alt_style: str | None = None, pill: int = 0, alt_dy: int = 0,
+             chars: str | None = None) -> LiveText:
+        """A text the device redraws. With `source`, {$} in the template is a live value
+        (`chars` lists what it may contain; default: anything printable)."""
         name = font or (style if isinstance(style, str) else f"s{id(style)}")
-        self.font(name, style, template_chars(template))
-        w = LiveText(box, baseline, name, template, align, invert)
+        want = template_chars(template)
+        if source is not None:
+            want += (VALUE_CHARS if chars is None else chars) + value
+        self.font(name, style, want)
+        if alt_style:
+            self.font(alt_style, alt_style, want)
+        w = LiveText(box, baseline, name, template, align, invert, source, value, strong, alt_style, pill, alt_dy)
         self.widgets.append(w)
         return w
+
+    def feed(self, config: dict) -> None:
+        """Ask the live API (worker/) for something: {"games": [...]} or {"wx": {...}}."""
+        self.provider("live", config)
 
     def countdown(self, box: Box, baseline: int, times: list[int], *, style: str, rest_style: str | None = None,
                   unit_style: str | None = None, **kw) -> LiveCountdown:
@@ -194,17 +235,42 @@ class LiveLayer:
             c.clear(w.box, BLACK if w.invert else WHITE)
             ink = WHITE if w.invert else BLACK
             if isinstance(w, LiveText):
-                a = self.fonts[w.font]
-                s = expand(w.template, now, sensors)
-                width = a.measure(s)
+                s, f, pill, width = text_layout(w, now, sensors, lambda n, t: self.fonts[n].measure(t))
                 x = _align_x(w.box, width, w.align)
-                a.draw(c, x, w.baseline, s, ink)
+                if pill:
+                    for j, inset in enumerate(capsule_insets(w.box.h)):
+                        c.draw.line((x + inset, w.box.y + j, x + width - 1 - inset, w.box.y + j), fill=ink)
+                    self.fonts[f].draw(c, x + pill, w.baseline, s, WHITE if ink == BLACK else BLACK)
+                else:
+                    self.fonts[f].draw(c, x, w.baseline + (0 if f == w.font else w.alt_dy), s, ink)
             elif isinstance(w, LiveCountdown):
                 segs = countdown_segments(w, now.timestamp())
                 width = sum(self.fonts[f].measure(t) for f, t in segs)
                 x = _align_x(w.box, width, w.align)
                 for f, t in segs:
                     x += self.fonts[f].draw(c, x, w.baseline, t, ink)
+
+
+def text_layout(w: LiveText, now: datetime, sensors: dict | None, measure,
+                fresh: tuple[str, bool] | None = None) -> tuple[str, str, int, int]:
+    """Python twin of firmware textLayout(): (text, font, pill padding, width).
+
+    `fresh` is a value from the live API; if it doesn't fit the box, the build's value is used.
+    """
+    tries = ([fresh] if fresh is not None and w.source is not None else []) + [(w.value, w.strong)]
+    for k, (val, strong) in enumerate(tries):
+        s = expand(w.template, now, sensors, val)
+        f = w.font if strong or not w.font_alt else w.font_alt
+        pill = w.pill if strong else 0
+        width = measure(f, s) + 2 * pill
+        if width <= w.box.w or k == len(tries) - 1:
+            return s, f, pill, width
+    raise AssertionError
+
+
+def capsule_insets(h: int) -> list[int]:
+    """Per-row inset of a capsule h pixels tall (twin of firmware capsuleInset())."""
+    return [(h - math.isqrt(h * h - (2 * j + 1 - h) ** 2)) // 2 for j in range(h)]
 
 
 def countdown_segments(w: LiveCountdown, now_ts: float) -> list[tuple[str, str]]:

@@ -1,6 +1,7 @@
 #include "render.h"
 
 #include <algorithm>
+#include <math.h>
 #include <esp_heap_caps.h>
 #include <vector>
 
@@ -111,7 +112,7 @@ int Framebuffer::drawText(const Font& f, const uint8_t* blob, int x, int baselin
 }
 
 // ------------------------------------------------------------------ templates
-String expandTemplate(const char* tpl, const LiveContext& ctx) {
+String expandTemplate(const char* tpl, const LiveContext& ctx, const char* value) {
   struct tm tm;
   localtime_r(&ctx.now, &tm);
   int h12 = tm.tm_hour % 12 ? tm.tm_hour % 12 : 12;
@@ -122,7 +123,8 @@ String expandTemplate(const char* tpl, const LiveContext& ctx) {
     if (!e) { out += p; break; }
     String tok(p + 1, e - p - 1);
     p = e + 1;
-    if (tok == "h") out += h12;
+    if (tok == "$") out += value;  // the widget's live value
+    else if (tok == "h") out += h12;
     else if (tok == "hh") out += two(h12);
     else if (tok == "H") out += tm.tm_hour;
     else if (tok == "HH") out += two(tm.tm_hour);
@@ -187,6 +189,43 @@ std::vector<Seg> countdownSegments(const Widget& w, const std::vector<uint32_t>&
   return segs;
 }
 
+// Twin of text_layout() in server/kitchen/live.py: a fresh live value if there is one
+// and it fits the box, otherwise the build's value.
+struct TextLayout {
+  String text;
+  const Font* font;
+  int pill, width;
+};
+
+TextLayout textLayout(const Widget& w, const LiveContext& ctx) {
+  const LiveValue* fresh = nullptr;
+  if (w.srcProvider.length() && ctx.value) fresh = ctx.value(w.srcKey);
+  TextLayout L;
+  for (int k = fresh ? 0 : 1; k < 2; k++) {
+    const char* val = k == 0 ? fresh->text.c_str() : w.value;
+    bool strong = k == 0 ? fresh->strong : w.strong;
+    L.text = expandTemplate(w.tpl, ctx, val);
+    L.font = strong || !w.font2 ? w.font : w.font2;
+    L.pill = strong ? w.pill : 0;
+    L.width = Framebuffer::measure(*L.font, L.text.c_str()) + 2 * L.pill;
+    if (L.width <= w.w) break;
+  }
+  return L;
+}
+
+int isqrt(int v) {
+  int r = (int)sqrtf((float)v);
+  while (r > 0 && r * r > v) r--;
+  while ((r + 1) * (r + 1) <= v) r++;
+  return r;
+}
+
+// Twin of capsule_insets() in live.py: how far row j of an h-pixel capsule is inset.
+int capsuleInset(int h, int j) {
+  int d = 2 * j + 1 - h;
+  return (h - isqrt(h * h - d * d)) / 2;
+}
+
 int alignX(const Widget& w, int width) {
   if (w.align == 'c') return w.x + (w.w - width) / 2;
   if (w.align == 'r') return w.x + w.w - width;
@@ -198,11 +237,21 @@ int alignX(const Widget& w, int width) {
 bool renderWidget(Framebuffer& fb, const Payload& p, Widget& w, const LiveContext& ctx, bool force) {
   bool ink = !w.invert;
   if (w.type == WidgetType::Text) {
-    String s = expandTemplate(w.tpl, ctx);
-    if (!force && s == w.drawn) return false;
+    TextLayout L = textLayout(w, ctx);
+    String key = L.text + (L.font == w.font ? "\x01" : "\x02") + String(L.pill);
+    if (!force && key == w.drawn) return false;
     fb.fill(w.x, w.y, w.w, w.h, w.invert);
-    fb.drawText(*w.font, p.blob, alignX(w, Framebuffer::measure(*w.font, s.c_str())), w.baseline, s.c_str(), ink);
-    w.drawn = s;
+    int x = alignX(w, L.width);
+    if (L.pill) {  // a black capsule with knocked-out text (a game in progress)
+      for (int j = 0; j < w.h; j++) {
+        int in = capsuleInset(w.h, j);
+        fb.fill(x + in, w.y + j, L.width - 2 * in, 1, ink);
+      }
+      fb.drawText(*L.font, p.blob, x + L.pill, w.baseline, L.text.c_str(), !ink);
+    } else {
+      fb.drawText(*L.font, p.blob, x, w.baseline + (L.font == w.font ? 0 : w.altDy), L.text.c_str(), ink);
+    }
+    w.drawn = key;
     return true;
   }
   if (w.type == WidgetType::Countdown) {

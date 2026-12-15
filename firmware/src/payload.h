@@ -22,6 +22,12 @@ struct Font {
 
 enum class WidgetType : uint8_t { Text, Countdown, Cycle };
 
+// A value from the live API (worker/): a score, a game clock, a temperature.
+struct LiveValue {
+  String text;
+  bool strong = true;  // leading score / game in progress / any weather value
+};
+
 struct Widget {
   WidgetType type;
   int16_t x, y, w, h, baseline = 0;
@@ -30,6 +36,10 @@ struct Widget {
   // text
   const Font* font = nullptr;
   const char* tpl = "";
+  const char* value = "";  // {$} until the device has a fresh live value (the build's)
+  bool strong = true;      // ...and whether that one is strong
+  uint8_t pill = 0;        // > 0: strong values sit in a black capsule (side padding)
+  int8_t altDy = 0;        // baseline shift when drawn in font2 (values that aren't strong)
   // countdown
   const Font* font2 = nullptr;
   const Font* fontUnit = nullptr;
@@ -64,6 +74,9 @@ struct Settings {
   String ctaKey;
   std::vector<String> ctaMapIds;
   uint32_t ctaPollSeconds = 60;
+  // Live API (worker/): scores, temperatures and trains in one request
+  String liveUrl, liveToken, liveBody;
+  uint32_t livePollSeconds = 60;
 };
 
 class Payload {
