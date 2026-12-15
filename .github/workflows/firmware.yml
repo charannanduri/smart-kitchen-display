@@ -15,7 +15,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Compiles with the toolchain and libraries from PlatformIO. It never sees the signing key.
+  # Compiles with the toolchain and libraries from PlatformIO, and encrypts the result:
+  # the plain firmware has the display key in it, and artifacts of a public repository
+  # can be downloaded by anyone. It never sees the signing key.
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -42,16 +44,19 @@ jobs:
           export FW_BUILD=$(date +%s)
           (cd firmware && ~/.platformio/penv/bin/pio run)
           rm firmware/include/secrets.h
-          mkdir out && cp ~/.cache/kitchen-display/pio/build/*/firmware.bin out/
+          python3 -m venv /tmp/seal && /tmp/seal/bin/pip install -q cryptography==51.0.1
+          mkdir out && /tmp/seal/bin/python -I tools/seal_firmware.py encrypt \
+            ~/.cache/kitchen-display/pio/build/*/firmware.bin "$FW_BUILD" out/firmware.body
+          rm ~/.cache/kitchen-display/pio/build/*/firmware.bin
           echo "build=$FW_BUILD" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
-          name: firmware
-          path: out/firmware.bin
+          name: firmware-encrypted
+          path: out/firmware.body
           retention-days: 1
 
-  # Signs on a fresh machine that gets only the compiled file (data, not code) and runs
-  # nothing but the sealing script and one pinned package.
+  # Signs on a fresh machine that gets only the encrypted firmware (data, not code) and
+  # runs nothing but the sealing script and one pinned package. No display key here.
   sign:
     needs: build
     runs-on: ubuntu-24.04
@@ -63,16 +68,15 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: firmware
+          name: firmware-encrypted
           path: in
-      - name: Sign and seal
+      - name: Sign
         env:
-          DISPLAY_KEY: ${{ secrets.DISPLAY_KEY }}
           FIRMWARE_SIGNING_KEY: ${{ secrets.FIRMWARE_SIGNING_KEY }}
         run: |
           if [ -z "$FIRMWARE_SIGNING_KEY" ]; then echo "::error::Add the FIRMWARE_SIGNING_KEY secret (tools/seal_firmware.py --new-key)."; exit 1; fi
           python3 -m venv /tmp/seal && /tmp/seal/bin/pip install -q cryptography==51.0.1
-          /tmp/seal/bin/python -I tools/seal_firmware.py in/firmware.bin "${{ needs.build.outputs.build }}" out
+          /tmp/seal/bin/python -I tools/seal_firmware.py sign in/firmware.body "${{ needs.build.outputs.build }}" out
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

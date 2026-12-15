@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Seal a firmware build for over-the-air updates (the display checks it: firmware/src/ota.cpp).
 
-    python tools/seal_firmware.py <firmware.bin> <build number> <out dir>
+    python tools/seal_firmware.py encrypt <firmware.bin> <build number> <body>   # needs DISPLAY_KEY
+    python tools/seal_firmware.py sign <body> <build number> <out dir>        # needs FIRMWARE_SIGNING_KEY
     python tools/seal_firmware.py --new-key     # once: make the signing key pair
 
-Writes firmware.bin (sealed) and firmware.ver (the build number, as text). Sealed:
+Two steps, so the firmware leaves the build machine already encrypted and the signing
+machine never needs the display key. `sign` writes firmware.bin (sealed) and
+firmware.ver (the build number, as text). Sealed:
 
     "KFW2" | signature[64] | nonce[12] | AES-256-GCM(build u64le | firmware, aad="KFW2") | tag[16]
 
@@ -42,11 +45,21 @@ def key_from_env(name: str, size: int) -> bytes:
     return bytes.fromhex(v)
 
 
-def seal(firmware: bytes, build: int, display_key: bytes, signing: ec.EllipticCurvePrivateKey) -> bytes:
+def encrypt(firmware: bytes, build: int, display_key: bytes) -> bytes:
+    """"KFW2" | nonce | AES-256-GCM(build u64le | firmware) | tag: the part the signature covers."""
     nonce = os.urandom(12)
-    body = MAGIC + nonce + AESGCM(display_key).encrypt(nonce, struct.pack("<Q", build) + firmware, MAGIC)
+    return MAGIC + nonce + AESGCM(display_key).encrypt(nonce, struct.pack("<Q", build) + firmware, MAGIC)
+
+
+def sign(body: bytes, signing: ec.EllipticCurvePrivateKey) -> bytes:
+    if body[:4] != MAGIC:
+        raise SystemExit("not an encrypted firmware body (seal_firmware.py encrypt)")
     r, s = decode_dss_signature(signing.sign(body, ec.ECDSA(hashes.SHA256())))
     return MAGIC + r.to_bytes(32, "big") + s.to_bytes(32, "big") + body[4:]
+
+
+def seal(firmware: bytes, build: int, display_key: bytes, signing: ec.EllipticCurvePrivateKey) -> bytes:
+    return sign(encrypt(firmware, build, display_key), signing)
 
 
 def new_key() -> None:
@@ -70,15 +83,22 @@ def new_key() -> None:
 
 
 def main() -> None:
-    if sys.argv[1:] == ["--new-key"]:
+    cmd = sys.argv[1:2]
+    if cmd == ["--new-key"]:
         return new_key()
-    src, build, out = Path(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3])
-    signing = ec.derive_private_key(int.from_bytes(key_from_env("FIRMWARE_SIGNING_KEY", 32), "big"),
-                                    ec.SECP256R1())
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "firmware.bin").write_bytes(seal(src.read_bytes(), build, key_from_env("DISPLAY_KEY", 32), signing))
-    (out / "firmware.ver").write_text(f"{build}\n")
-    print(f"sealed and signed firmware {build}: {src.stat().st_size} bytes -> {out}/firmware.bin")
+    if cmd == ["encrypt"]:
+        src, build, dst = Path(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4])
+        dst.write_bytes(encrypt(src.read_bytes(), build, key_from_env("DISPLAY_KEY", 32)))
+        return print(f"encrypted firmware {build}: {src.stat().st_size} bytes -> {dst}")
+    if cmd == ["sign"]:
+        src, build, out = Path(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4])
+        signing = ec.derive_private_key(int.from_bytes(key_from_env("FIRMWARE_SIGNING_KEY", 32), "big"),
+                                        ec.SECP256R1())
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "firmware.bin").write_bytes(sign(src.read_bytes(), signing))
+        (out / "firmware.ver").write_text(f"{build}\n")
+        return print(f"signed firmware {build} -> {out}/firmware.bin")
+    raise SystemExit(__doc__)
 
 
 if __name__ == "__main__":
